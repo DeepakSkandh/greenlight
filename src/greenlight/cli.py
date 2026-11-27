@@ -112,3 +112,19 @@ def doctor() -> None:
 
 if __name__ == "__main__":
     app()
+
+
+@app.command("verify-log")
+def verify_log_cmd(target: str = typer.Argument(..., help="trace file path or run id")) -> None:
+    """Check that a run's audit trail is intact (hash chain)."""
+    from pathlib import Path
+
+    from greenlight.events.log import verify_log
+
+    path = Path(target)
+    if not path.exists():
+        path = ROOT / "traces" / f"run-{target}.jsonl"
+    ok, _, message = verify_log(path)
+    console.print(("[green]OK[/] " if ok else "[red]FAIL[/] ") + message)
+    if not ok:
+        raise typer.Exit(code=1)

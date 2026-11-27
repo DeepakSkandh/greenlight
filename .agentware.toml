@@ -1,0 +1,2 @@
+track = "developer-workflow"
+pitch = "Greenlight turns a red CI build into a verified PR or an honest issue, unattended, and stays safe even if its own model is hijacked."

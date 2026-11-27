@@ -16,6 +16,8 @@ _PATTERNS = [
     re.compile(r"github_pat_[0-9A-Za-z_]{20,}"),
     re.compile(r"sk-[0-9A-Za-z_\-]{20,}"),           # generic sk- keys
     re.compile(r"(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*['\"]?[^\s'\"]{8,}"),
+    # env-style assignments of anything named like a credential: SIGNING_KEY=..., DEPLOY_TOKEN: ...
+    re.compile(r"\b[A-Z][A-Z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)[A-Z0-9_]*\s*[=:]\s*['\"]?[^\s'\"]+"),
 ]
 
 

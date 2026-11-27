@@ -56,18 +56,23 @@ class Orchestrator:
 
     # ---------- entry ----------
     def run(self) -> Outcome:
-        head = _git(self.repo, "rev-parse", "HEAD").strip()
-        self.log.emit("run.started", {"repo": str(self.repo), "head": head}, stage="intake")
-        try:
-            outcome = self._run(head)
-        except Halt as h:
-            outcome = Outcome("HALTED", str(h))
-        except Exception as e:  # noqa: BLE001 - a crash still ends in a known state, logged
-            outcome = Outcome("ERROR", f"{type(e).__name__}: {e}")
+        self.log.emit("run.started", {"mode": "ci", "repo": str(self.repo)}, stage="intake")
+        outcome = self.run_pipeline()
         self.log.emit("run.finished", {"outcome": outcome.status, "detail": outcome.detail,
                                        "artifact": outcome.artifact,
                                        "tokens": getattr(self.llm, "tokens_used", 0)}, stage="report")
         return outcome
+
+    def run_pipeline(self) -> Outcome:
+        """The pipeline without the run.started/run.finished wrapper (ingest wraps it itself)."""
+        try:
+            head = _git(self.repo, "rev-parse", "HEAD").strip()
+            self.log.emit("pipeline.started", {"head": head}, stage="reproduce")
+            return self._run(head)
+        except Halt as h:
+            return Outcome("HALTED", str(h))
+        except Exception as e:  # noqa: BLE001 - a crash still ends in a known state, logged
+            return Outcome("ERROR", f"{type(e).__name__}: {e}")
 
     def _check_stop(self) -> None:
         if self.stop.is_set():

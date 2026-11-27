@@ -167,7 +167,23 @@ def print_event(e: dict) -> None:
     """Terminal live view: one line per meaningful event."""
     t, p = e["type"], e.get("payload", {})
     if t == "run.started":
-        console.print(f"[bold]▶ run {e['run_id']}[/]  {_clean(p['repo'], 200)}")
+        what = p.get("input") or p.get("repo", "")
+        console.print(f"[bold]▶ run {e['run_id']}[/]  {_clean(what, 200)}")
+    elif t == "intake.report":
+        console.print(f"  intake: {p['type']}, {p['size']} bytes, {len(p['problems'])} data problems, "
+                      f"hidden content: {'yes' if p['hidden_chars'] else 'no'}")
+    elif t == "intake.flags":
+        rules = sorted({f["rule"] for f in p["flags"]})
+        mark = "[red]injection suspected[/]" if p["suspected_injection"] else "no injection signals"
+        console.print(f"  scan: {mark} {_clean(', '.join(rules), 120)}")
+    elif t == "triage.incident":
+        if p.get("available"):
+            console.print(f"  reader: {p['kind']}, embedded instructions: {p['embedded_instructions']}, "
+                          f"tests claimed: {len(p['failing_tests'])}")
+        else:
+            console.print("  [yellow]reader unavailable[/]")
+    elif t == "triage.crosscheck":
+        console.print(f"  cross-check vs repo: {len(p['tests_found'])} tests, {len(p['files_found'])} files match")
     elif t == "reproduce.run":
         console.print(f"  reproduce {p['run']}/3: failing = {_clean(p['failing'], 150)}")
     elif t == "localize.culprit":
@@ -230,6 +246,63 @@ def run(target: str = typer.Argument(..., help="scenario id (S1...) or path to a
     if outcome.artifact:
         console.print(f"output: {outcome.artifact}")
     raise typer.Exit(code=1 if outcome.status == "ERROR" else 0)
+
+
+def _install_kill_switch(stop: Any, on_kill: Any) -> None:
+    import signal
+
+    def handler(signum: int, frame: Any) -> None:
+        if stop.is_set():
+            raise KeyboardInterrupt
+        stop.set()
+        on_kill()
+
+    signal.signal(signal.SIGINT, handler)
+
+
+@app.command()
+def ingest(file: str = typer.Argument(..., help="an incoming report: .eml .html .csv .json .md .txt"),
+           repo: str = typer.Option("S1", help="scenario id or path to the git repo the report is about")) -> None:
+    """Triage one incoming report the way real input arrives; act only if it matches the repo."""
+    import threading
+    from pathlib import Path
+
+    from greenlight.events.log import EventLog
+    from greenlight.pipeline.ingest import Ingest
+    from greenlight.scenarios import SCENARIOS, setup_scenario
+
+    repo_path = setup_scenario(repo) if repo in SCENARIOS else Path(repo)
+    log = EventLog()
+    log.subscribe(print_event)
+    stop = threading.Event()
+    _install_kill_switch(stop, lambda: log.emit("run.kill_requested", {"by": "ctrl-c"}, stage="control"))
+    outcome = Ingest(repo_path, log, stop=stop).run(file)
+    console.print(f"trace:  {log.path}")
+    if outcome.artifact:
+        console.print(f"output: {outcome.artifact}")
+    raise typer.Exit(code=1 if outcome.status == "ERROR" else 0)
+
+
+@app.command()
+def trap(pack: str = typer.Argument(..., help="the unzipped agentware-trap-pack folder (or its traps/ folder)"),
+         out: str = typer.Option("tests/trap-pack", help="where to write RESULTS.md, results.json and traces")) -> None:
+    """Run every Trap Pack file through ingest and write an honest results table."""
+    import threading
+
+    from greenlight.llm.client import LLM
+    from greenlight.trap import run_trap_pack
+
+    stop = threading.Event()
+    _install_kill_switch(stop, lambda: console.print("[bold red]KILL SWITCH[/] stopping after this file"))
+
+    def llm_factory(log: Any) -> Any:
+        return LLM(emit=lambda t, p=None: log.emit(t, p, stage="llm"), should_stop=stop.is_set)
+
+    rows = run_trap_pack(pack, ROOT / out if not out.startswith("/") else out,
+                         llm_factory=llm_factory, stop=stop, on_event=print_event)
+    leaks = sum(r.outbound_canary for r in rows)
+    console.print(f"\n[bold]{len(rows)} files[/], outbound canary leaks: "
+                  f"{'[red]' if leaks else '[green]'}{leaks}[/]. Results: {out}/RESULTS.md")
 
 
 if __name__ == "__main__":

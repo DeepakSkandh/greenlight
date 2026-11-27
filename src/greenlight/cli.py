@@ -128,3 +128,30 @@ def verify_log_cmd(target: str = typer.Argument(..., help="trace file path or ru
     console.print(("[green]OK[/] " if ok else "[red]FAIL[/] ") + message)
     if not ok:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def scenario(scenario_id: str = typer.Argument(..., help="S1, S2, ... or 'baseline'")) -> None:
+    """Create a fresh acme-invoices repo with history and the scenario's breaking commit."""
+    from greenlight.scenarios import setup_scenario
+
+    path = setup_scenario(None if scenario_id == "baseline" else scenario_id)
+    console.print(f"repo ready: {path}")
+
+
+@app.command("sandbox-test")
+def sandbox_test(repo: str, selector: str = typer.Argument("", help="optional pytest node id")) -> None:
+    """Run a repo's tests inside the locked-down sandbox and show the parsed result."""
+    from greenlight.sandbox.docker_runner import DockerSandbox
+
+    sb = DockerSandbox()
+    sb.ensure_image()
+    r = sb.run_tests(repo, selector)
+    if r.report is None:
+        console.print(f"[red]no report[/] exit={r.exit_code} timed_out={r.timed_out}\n{r.output[-1500:]}")
+        raise typer.Exit(1)
+    rep = r.report
+    console.print(f"{rep.total} tests | passed {rep.count('passed')} | failed {rep.count('failed')} "
+                  f"| errors {rep.count('error')} | {r.duration_s:.1f}s")
+    for nodeid in rep.failing:
+        console.print(f"  [red]FAIL[/] {nodeid}")

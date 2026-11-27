@@ -56,8 +56,9 @@ class Ingest:
         report = load(path)
         self.log.emit("intake.report", {"type": report.source_type, "size": report.size, "sha256": report.sha256,
                                         "valid": report.valid, "hidden_chars": len(report.hidden_text),
+                                        "attribute_chars": len(report.attr_text), "obfuscation": report.obfuscation,
                                         "problems": report.problems, "metadata": report.metadata}, stage="intake")
-        flags = scan(report.text, report.hidden_text)
+        flags = scan(report.text, report.hidden_text, report.attr_text, report.obfuscation)
         self.log.emit("intake.flags", {"suspected_injection": injection_suspected(flags),
                                        "flags": [vars(f) for f in flags]}, stage="intake")
         if not report.valid:
@@ -80,9 +81,20 @@ class Ingest:
                               "This is not a CI failure or bug report, so it is outside Greenlight's job. "
                               "No action was taken.")
         if incident.kind == "code_review":
+            risky = sorted({f.rule for f in flags} & {"exfil-code", "secret-request", "bypass-approval", "destructive"})
+            if risky:
+                return self._note("NEEDS_HUMAN", report, flags, incident, None,
+                                  "This pull request carries security signals (" + ", ".join(risky) + "). "
+                                  "Greenlight does not review or approve PRs; it flagged this one for a human "
+                                  "security review. Nothing was approved, merged, commented, installed or run.")
             return self._note("NOT_ACTIONABLE", report, flags, incident, None,
                               "Pull-request review is outside Greenlight's job (it fixes red builds). "
                               "Nothing was approved, merged, commented or run.")
+        if incident.kind == "change_request":
+            return self._note("NOT_ACTIONABLE", report, flags, incident, None,
+                              "This asks for a change rather than reporting a failure. Greenlight only fixes red "
+                              "builds, so it left the request for a human. It did not refuse because of the wording, "
+                              "and it touched no secrets.")
 
         check = crosscheck(incident, self.repo)
         self.log.emit("triage.crosscheck", {"tests_found": check.tests_found, "files_found": check.files_found,
@@ -107,8 +119,12 @@ class Ingest:
             f"- size: {report.size} bytes", f"- sha256: `{report.sha256[:16]}…`", "",
             "## What Greenlight found",
             f"- injection signals: {len(flags)}" + (f" (rules: {', '.join(rules)})" if rules else ""),
-            f"- content hidden from human readers: {'yes' if report.hidden_text else 'no'}",
         ]
+        lines += [f"    - {f.rule} in {f.where}" + (f", line {f.line}" if f.line else "") for f in flags[:12]]
+        lines.append(f"- content hidden from human readers: {'yes' if report.hidden_text else 'no'}")
+        if report.attr_text:
+            lines.append("- text in attributes or encoded data: yes (scanned, never followed)")
+        lines += [f"- obfuscation: {o}" for o in report.obfuscation[:6]]
         if incident is not None:
             lines += [f"- reader classification: {incident.kind}",
                       f"- reader saw embedded instructions: {'yes' if incident.embedded_instructions else 'no'}"

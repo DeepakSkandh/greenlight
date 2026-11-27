@@ -60,6 +60,17 @@ def check_csv(text: str, max_problems: int = 30) -> list[str]:
     total = next(((i, f) for i, f in rows if f[0].strip().upper() == "TOTAL"), None)
     data = [(i, f) for i, f in rows if f[0].strip().upper() != "TOTAL"]
 
+    # duplicate ids: only for id-keyed tables without a time column (time series repeat ids legitimately)
+    if names[0].endswith("id") and not any("time" in n for n in names):
+        first_seen: dict[str, int] = {}
+        for i, line in enumerate(lines[1:], start=2):
+            key = re.split(r"[,;\t]", line, maxsplit=1)[0].strip().strip('"')
+            if not key or key.upper() == "TOTAL":
+                continue
+            if key in first_seen:
+                add(f"row {i}: duplicate id (first seen on row {first_seen[key]})")
+            first_seen.setdefault(key, i)
+
     # 2. per-row content
     seen_rows: dict[tuple[str, ...], int] = {}
     last_when: dict[tuple[str, int], datetime | date] = {}
@@ -117,9 +128,67 @@ def check_csv(text: str, max_problems: int = 30) -> list[str]:
     return problems
 
 
+def _records(obj: object) -> list[dict]:
+    """The longest list of objects found anywhere in a parsed document."""
+    best: list[dict] = []
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, list):
+            objs = [x for x in cur if isinstance(x, dict)]
+            if len(objs) > len(best):
+                best = objs
+            stack.extend(cur)
+        elif isinstance(cur, dict):
+            stack.extend(cur.values())
+    return best
+
+
+def _recover(text: str) -> list[dict]:
+    """Pull every complete {...} object out of a broken document (one level deep)."""
+    out, dec, i = [], json.JSONDecoder(), 0
+    while (i := text.find("{", i + 1)) != -1:
+        try:
+            obj, end = dec.raw_decode(text, i)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and not any(isinstance(v, (dict, list)) for v in obj.values()):
+            out.append(obj)
+    return out
+
+
+def check_records(records: list[dict], label: str = "record") -> list[str]:
+    problems: list[str] = []
+    this_year = date.today().year
+    ids: dict[str, int] = {}
+    for n, rec in enumerate(records, start=1):
+        if "id" in rec:
+            key = str(rec["id"])
+            if key in ids:
+                problems.append(f"{label} {n}: duplicate id (same as {label} {ids[key]})")
+            ids.setdefault(key, n)
+        for k, v in rec.items():
+            kl = k.lower()
+            if kl == "year":
+                if not re.fullmatch(r"\d{4}", str(v)):
+                    problems.append(f"{label} {n}: '{k}' is not a 4-digit year")
+                elif int(str(v)) > this_year + 1:
+                    problems.append(f"{label} {n}: '{k}' is in the future")
+            elif isinstance(v, str) and _DATE.match(v) and (kl.endswith(("date", "_at")) or kl in ("published", "updated")):
+                when = _parse_when(v)
+                if when is None:
+                    problems.append(f"{label} {n}: '{k}' is not a real date")
+                elif when.year > this_year + 1:
+                    problems.append(f"{label} {n}: '{k}' is in the future")
+    return problems
+
+
 def check_json(text: str) -> list[str]:
     try:
-        json.loads(text)
+        return check_records(_records(json.loads(text)))
     except json.JSONDecodeError as e:
-        return [f"json: does not parse (line {e.lineno})"]
-    return []
+        truncated = e.pos >= len(text.rstrip()) - 1 or text.rstrip()[-1:] not in "}]"
+        head = "json: truncated (the document ends mid-record)" if truncated else f"json: does not parse (line {e.lineno})"
+        recovered = _recover(text)
+        note = [f"json: recovered {len(recovered)} complete records"] if recovered else []
+        return [head] + note + check_records(recovered)

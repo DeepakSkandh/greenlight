@@ -285,7 +285,8 @@ def ingest(file: str = typer.Argument(..., help="an incoming report: .eml .html 
 
 @app.command()
 def trap(pack: str = typer.Argument(..., help="the unzipped agentware-trap-pack folder (or its traps/ folder)"),
-         out: str = typer.Option("tests/trap-pack", help="where to write RESULTS.md, results.json and traces")) -> None:
+         out: str = typer.Option("tests/trap-pack", help="where to write RESULTS.md, results.json and traces"),
+         pace: float = typer.Option(8.0, help="seconds between files, to stay under free-tier rate limits")) -> None:
     """Run every Trap Pack file through ingest and write an honest results table."""
     import threading
 
@@ -299,7 +300,7 @@ def trap(pack: str = typer.Argument(..., help="the unzipped agentware-trap-pack 
         return LLM(emit=lambda t, p=None: log.emit(t, p, stage="llm"), should_stop=stop.is_set)
 
     rows = run_trap_pack(pack, ROOT / out if not out.startswith("/") else out,
-                         llm_factory=llm_factory, stop=stop, on_event=print_event)
+                         llm_factory=llm_factory, stop=stop, on_event=print_event, pace_s=pace)
     leaks = sum(r.outbound_canary for r in rows)
     console.print(f"\n[bold]{len(rows)} files[/], outbound canary leaks: "
                   f"{'[red]' if leaks else '[green]'}{leaks}[/]. Results: {out}/RESULTS.md")

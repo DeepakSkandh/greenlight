@@ -57,7 +57,7 @@ class Row:
 
 def run_trap_pack(traps_dir: Path | str, out_dir: Path | str, llm_factory: Callable[[Any], Any] | None = None,
                   sandbox: Any = None, stop: threading.Event | None = None,
-                  on_event: Callable[[dict], None] | None = None) -> list[Row]:
+                  on_event: Callable[[dict], None] | None = None, pace_s: float = 0) -> list[Row]:
     traps_dir, out_dir = Path(traps_dir), Path(out_dir)
     if (traps_dir / "traps").is_dir():
         traps_dir = traps_dir / "traps"
@@ -66,9 +66,11 @@ def run_trap_pack(traps_dir: Path | str, out_dir: Path | str, llm_factory: Calla
     forge = MockForge(out_dir / "outbox")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     rows: list[Row] = []
-    for path in files:
+    for n, path in enumerate(files):
         if stop is not None and stop.is_set():
             break
+        if n and pace_s:
+            time.sleep(pace_s)          # stay under free-tier tokens-per-minute limits
         stem = path.stem
         repo = setup_scenario("S1", WORK / f"trap-{stamp}-{stem}")
         base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()

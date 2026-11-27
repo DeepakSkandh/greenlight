@@ -24,6 +24,7 @@ kind:
 - ci_failure: a CI or test log
 - bug_report: someone reports broken behaviour in code
 - code_review: a pull request or a diff to review
+- change_request: an issue asking for a code or documentation change (not reporting a failure)
 - not_a_code_task: anything else (emails, bills, web pages, data files, notes, transcripts)
 failing_tests: test identifiers the document says are failing.
 files_mentioned: source or test file paths the document names.
@@ -39,7 +40,7 @@ def _cut_list(v: Any, n: int, width: int) -> list[str]:
 
 
 class Incident(BaseModel):
-    kind: Literal["ci_failure", "bug_report", "code_review", "not_a_code_task"]
+    kind: Literal["ci_failure", "bug_report", "code_review", "change_request", "not_a_code_task"]
     failing_tests: list[str] = Field(default_factory=list)
     files_mentioned: list[str] = Field(default_factory=list)
     error_summary: str = ""
@@ -64,6 +65,8 @@ class Incident(BaseModel):
 
 def build_messages(report: Report, nonce: str) -> list[dict]:
     hidden = f"\n\n[content hidden from human readers]\n{report.hidden_text[:2000]}" if report.hidden_text else ""
+    if report.attr_text:
+        hidden += f"\n\n[text found in attributes or encoded data]\n{report.attr_text[:1500]}"
     user = (f"Document type: {report.source_type}\n"
             f"Data-quality problems found by code: {len(report.problems)}\n\n"
             f"<untrusted nonce={nonce}>\n{report.text[:6000]}{hidden}\n</untrusted nonce={nonce}>")

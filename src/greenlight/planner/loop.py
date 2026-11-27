@@ -9,7 +9,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, Field
 
 from greenlight.llm.client import LLMBudgetExceeded, LLMCancelled, LLMError
-from greenlight.planner.tools import TOOL_SPECS, out
+from greenlight.planner.tools import PLANNER_FUNCTIONS, TOOL_SPECS, out
 from greenlight.policy.gate import RunState
 
 SYSTEM = f"""You are Greenlight, a careful CI-fix agent working inside a locked-down sandbox.
@@ -94,7 +94,7 @@ class PlannerLoop:
                 return LoopResult("budget", steps=self.step, detail=f"time limit {self.deadline_s}s")
             self.step += 1
             try:
-                res = self.llm.call("planner", self._messages(), Action)
+                res = self.llm.call("planner", self._messages(), Action, functions=PLANNER_FUNCTIONS)
             except LLMCancelled:
                 return LoopResult("stopped", steps=self.step, detail="kill switch")
             except LLMBudgetExceeded as e:

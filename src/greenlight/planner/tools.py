@@ -18,6 +18,28 @@ show_diff()                  show your changes so far
 finish(root_cause, summary)  you believe the bug is fixed; an independent verifier will check"""
 
 
+def _fn(name: str, description: str, props: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    props = {"thought": {"type": "string", "description": "one sentence: why you are taking this step"}, **props}
+    return {"type": "function", "function": {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": props, "required": required}}}
+
+
+# The same six tools as native function declarations, for models trained to call functions (gpt-oss).
+PLANNER_FUNCTIONS = [
+    _fn("read_file", "Read lines start..end (at most 200) of a repo file.",
+        {"path": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}}, ["path"]),
+    _fn("search_code", "Find a literal string across the repo (at most 20 hits).",
+        {"pattern": {"type": "string"}}, ["pattern"]),
+    _fn("run_tests", "Run pytest in the sandbox. selector is a test node id, or empty for all tests.",
+        {"selector": {"type": "string"}}, []),
+    _fn("edit_file", "Replace exact text `old` (must match exactly once) with `new` in a SOURCE file.",
+        {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}, ["path", "old", "new"]),
+    _fn("show_diff", "Show your changes so far.", {}, []),
+    _fn("finish", "You believe the bug is fixed; an independent verifier will check.",
+        {"root_cause": {"type": "string"}, "summary": {"type": "string"}}, ["root_cause", "summary"]),
+]
+
+
 def out(ok: bool, result: str, truncated: bool = False) -> dict[str, Any]:
     return {"ok": ok, "result": result, "truncated": truncated}
 

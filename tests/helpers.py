@@ -62,5 +62,5 @@ class ScriptedLLM:
         self.actions = iter(actions)
         self.tokens_used = 0
 
-    def call(self, role, messages, schema):
+    def call(self, role, messages, schema, functions=None):
         return LLMResult(schema.model_validate(next(self.actions)), "scripted", 0, 0, 0.0, 0)

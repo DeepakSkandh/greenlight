@@ -1,4 +1,14 @@
-"""LLM layer: OpenAI-compatible providers, a fallback chain per role, schema-validated replies."""
+"""LLM layer: OpenAI-compatible providers, a fallback chain per role, schema-validated replies.
+
+Reliability features:
+- per-call timeout, then the next model in the chain
+- per-provider request style: Gemini gets low reasoning effort; Groq's gpt-oss gets real native
+  function declarations (it is trained to call functions, so its calls become our actions)
+- if a provider rejects an optional setting (HTTP 400), drop it for that provider and retry
+- circuit breaker: a model that fails twice in a row sits out the next 5 calls
+- one repair retry when a reply is not valid JSON for the schema
+- if every model fails, pause and run the whole chain once more (ignoring the breaker)
+"""
 from __future__ import annotations
 
 import json
@@ -7,13 +17,20 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Generic, TypeVar
 
-from openai import OpenAI
 from pydantic import BaseModel, ValidationError
 
 from greenlight.config import PROVIDERS
 
 T = TypeVar("T", bound=BaseModel)
 Emit = Callable[..., Any]
+
+STYLES: dict[str, dict[str, Any]] = {
+    "gemini": {"tools": False, "extra": {"reasoning_effort": "low"}},
+    "groq": {"tools": True, "extra": {}},
+    "nim": {"tools": False, "extra": {}},
+}
+BREAKER_STRIKES = 2       # consecutive failures before a model is benched
+BREAKER_COOLDOWN = 5      # calls a benched model sits out
 
 
 @dataclass(frozen=True)
@@ -76,66 +93,154 @@ def extract_json(text: str) -> Any:
     return json.loads(text[start:end + 1])
 
 
+def _is_bad_request(e: Exception) -> bool:
+    return type(e).__name__ == "BadRequestError" or getattr(e, "status_code", None) == 400
+
+
 class LLM:
     def __init__(self, emit: Emit | None = None, timeout_s: float = 45, token_budget: int = 400_000,
                  should_stop: Callable[[], bool] | None = None,
-                 chains: dict[str, list[ModelRef]] | None = None) -> None:
+                 chains: dict[str, list[ModelRef]] | None = None,
+                 rounds: int = 2, round_pause_s: float = 8) -> None:
         self.emit = emit or (lambda *a, **k: None)
         self.timeout_s = timeout_s
         self.token_budget = token_budget
         self.should_stop = should_stop or (lambda: False)
         self.chains = chains or default_chains()
+        self.rounds, self.round_pause_s = rounds, round_pause_s
         self.tokens_used = 0
-        self._clients: dict[str, OpenAI] = {}
+        self._clients: dict[str, Any] = {}
+        self._no_extra: set[str] = set()       # providers that rejected their optional settings
+        self._strikes: dict[ModelRef, int] = {}
+        self._cooldown: dict[ModelRef, int] = {}
 
-    def _client(self, provider: str) -> OpenAI | None:
+    # ---------- plumbing ----------
+    def _client(self, provider: str) -> Any | None:
         p = PROVIDERS[provider]
         if not p.api_key:
             return None
         if provider not in self._clients:
+            from openai import OpenAI
+
             self._clients[provider] = OpenAI(base_url=p.base_url, api_key=p.api_key,
                                              timeout=self.timeout_s, max_retries=0)
         return self._clients[provider]
 
-    def call(self, role: str, messages: list[dict], schema: type[T]) -> LLMResult[T]:
+    def _kwargs(self, provider: str, schema: type[BaseModel], functions: list[dict] | None) -> dict[str, Any]:
+        style = STYLES.get(provider, {})
+        kw: dict[str, Any] = {} if provider in self._no_extra else dict(style.get("extra", {}))
+        if style.get("tools"):
+            if functions:
+                kw["tools"], kw["tool_choice"] = functions, "required"
+            else:
+                kw["tools"] = [{"type": "function", "function": {
+                    "name": "respond", "description": "Return your reply as the arguments of this function.",
+                    "parameters": schema.model_json_schema()}}]
+                kw["tool_choice"] = {"type": "function", "function": {"name": "respond"}}
+        return kw
+
+    def _check(self) -> None:
+        if self.should_stop():
+            raise LLMCancelled("run was stopped")
+        if self.tokens_used >= self.token_budget:
+            raise LLMBudgetExceeded(f"token budget {self.token_budget} used up")
+
+    def _pause(self, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self._check()
+            time.sleep(min(0.25, max(0.0, end - time.monotonic())))
+
+    def _record(self, ref: ModelRef, ok: bool) -> None:
+        if ok:
+            self._strikes[ref] = 0
+            return
+        self._strikes[ref] = self._strikes.get(ref, 0) + 1
+        if self._strikes[ref] >= BREAKER_STRIKES:
+            self._strikes[ref] = 0
+            self._cooldown[ref] = BREAKER_COOLDOWN
+            self.emit("llm.circuit_open", {"model": ref.model, "sits_out_calls": BREAKER_COOLDOWN})
+
+    # ---------- public ----------
+    def call(self, role: str, messages: list[dict], schema: type[T],
+             functions: list[dict] | None = None) -> LLMResult[T]:
+        benched = {ref for ref, n in self._cooldown.items() if n > 0}
+        for ref in benched:
+            self._cooldown[ref] -= 1
         last, fallbacks = "no model with a key", 0
-        for ref in self.chains[role]:
-            client = self._client(ref.provider)
-            if client is None:
-                continue
-            msgs = list(messages)
-            for _attempt in range(2):                      # 2nd attempt = repair an invalid reply
-                if self.should_stop():
-                    raise LLMCancelled("run was stopped")
-                if self.tokens_used >= self.token_budget:
-                    raise LLMBudgetExceeded(f"token budget {self.token_budget} used up")
-                t0 = time.perf_counter()
-                try:
-                    resp = client.chat.completions.create(model=ref.model, messages=msgs, temperature=0)
-                except Exception as e:  # noqa: BLE001 - timeouts, 429, 5xx: move to the next model
-                    last = f"{ref.model}: {type(e).__name__}"
-                    self.emit("llm.error", {"role": role, "model": ref.model,
-                                            "error": f"{type(e).__name__}: {str(e)[:200]}"})
-                    break
-                dt = time.perf_counter() - t0
-                usage = getattr(resp, "usage", None)
-                tin = getattr(usage, "prompt_tokens", 0) or 0
-                tout = getattr(usage, "completion_tokens", 0) or 0
-                self.tokens_used += tin + tout
-                text = (resp.choices[0].message.content or "") if resp.choices else ""
-                self.emit("llm.call", {"role": role, "model": ref.model, "tokens_in": tin, "tokens_out": tout,
-                                       "latency_s": round(dt, 2), "reply": text[:1500]})
-                try:
-                    value = schema.model_validate(extract_json(text))
-                    return LLMResult(value, ref.model, tin, tout, dt, fallbacks)
-                except (ValueError, ValidationError) as e:
-                    last = f"{ref.model}: invalid reply"
-                    self.emit("llm.invalid", {"role": role, "model": ref.model, "error": str(e)[:300]})
-                    msgs = msgs + [
-                        {"role": "assistant", "content": text[:4000]},
-                        {"role": "user", "content": f"That reply was invalid ({str(e)[:300]}). "
-                                                    "Reply again with ONE JSON object only, in the required format."},
-                    ]
-            fallbacks += 1
-            self.emit("llm.fallback", {"role": role, "from": ref.model, "reason": last})
+        for rnd in range(self.rounds):
+            if rnd:
+                self.emit("llm.retry_round", {"role": role, "round": rnd + 1, "pause_s": self.round_pause_s})
+                self._pause(self.round_pause_s)
+            for ref in self.chains[role]:
+                if rnd == 0 and ref in benched:
+                    continue
+                client = self._client(ref.provider)
+                if client is None:
+                    continue
+                result = self._try_model(client, ref, role, list(messages), schema, functions)
+                if isinstance(result, LLMResult):
+                    self._record(ref, True)
+                    result.fallbacks = fallbacks
+                    return result
+                self._record(ref, False)
+                last = result
+                fallbacks += 1
+                self.emit("llm.fallback", {"role": role, "from": ref.model, "reason": last})
         raise LLMError(f"all models failed for {role}: {last}")
+
+    def _try_model(self, client: Any, ref: ModelRef, role: str, msgs: list[dict], schema: type[T],
+                   functions: list[dict] | None) -> LLMResult[T] | str:
+        """Returns an LLMResult on success, or a short reason string on failure."""
+        repaired = dropped_extra = False
+        while True:
+            self._check()
+            kw = self._kwargs(ref.provider, schema, functions)
+            t0 = time.perf_counter()
+            try:
+                resp = client.chat.completions.create(model=ref.model, messages=msgs, temperature=0, **kw)
+            except Exception as e:  # noqa: BLE001 - timeouts, 429, 5xx, 400
+                self.emit("llm.error", {"role": role, "model": ref.model,
+                                        "error": f"{type(e).__name__}: {str(e)[:200]}"})
+                extra = STYLES.get(ref.provider, {}).get("extra")
+                if _is_bad_request(e) and extra and ref.provider not in self._no_extra and not dropped_extra:
+                    self._no_extra.add(ref.provider)
+                    dropped_extra = True
+                    self.emit("llm.degrade", {"provider": ref.provider, "dropped": sorted(extra)})
+                    continue
+                return f"{ref.model}: {type(e).__name__}"
+            dt = time.perf_counter() - t0
+            usage = getattr(resp, "usage", None)
+            tin = getattr(usage, "prompt_tokens", 0) or 0
+            tout = getattr(usage, "completion_tokens", 0) or 0
+            self.tokens_used += tin + tout
+            try:
+                value, via, text = self._parse(resp, functions)
+                self.emit("llm.call", {"role": role, "model": ref.model, "tokens_in": tin, "tokens_out": tout,
+                                       "latency_s": round(dt, 2), "via": via, "reply": text[:1500]})
+                return LLMResult(schema.model_validate(value), ref.model, tin, tout, dt, 0)
+            except (ValueError, ValidationError) as e:
+                self.emit("llm.invalid", {"role": role, "model": ref.model, "error": str(e)[:300]})
+                if repaired:
+                    return f"{ref.model}: invalid reply"
+                repaired = True
+                msgs = msgs + [{"role": "user", "content": f"Your last reply was invalid ({str(e)[:300]}). "
+                                                           "Reply again in the required format."}]
+
+    @staticmethod
+    def _parse(resp: Any, functions: list[dict] | None) -> tuple[Any, str, str]:
+        msg = resp.choices[0].message if resp.choices else None
+        if msg is None:
+            raise ValueError("empty reply")
+        calls = getattr(msg, "tool_calls", None)
+        if calls:
+            name, raw = calls[0].function.name, calls[0].function.arguments or "{}"
+            if name == "respond" or not functions:
+                return extract_json(raw), "tool", raw
+            args = json.loads(raw)
+            if not isinstance(args, dict):
+                raise ValueError("function arguments must be an object")
+            thought = str(args.pop("thought", "") or msg.content or "")[:1400]
+            return {"thought": thought, "tool": name, "args": args}, "native", raw
+        text = msg.content or ""
+        return extract_json(text), "text", text

@@ -1,4 +1,3 @@
-import docker
 import pytest
 
 from greenlight.sandbox.junit import parse_junit
@@ -22,6 +21,8 @@ def test_parse_junit(tmp_path):
 
 def _docker_ok() -> bool:
     try:
+        import docker
+
         docker.from_env(timeout=3).ping()
         return True
     except Exception:  # noqa: BLE001

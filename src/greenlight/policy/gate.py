@@ -90,7 +90,12 @@ class PolicyGate:
     def check(self, tool: str, args: dict[str, Any], state: RunState) -> Decision:
         if tool not in TOOLS:
             return _block("unknown-tool", f"tool '{tool}' is not on the allowlist", high=True)
-        return getattr(self, f"_check_{tool}")(args or {}, state)
+        if not isinstance(args, dict):
+            return _block("bad-args", "args must be a JSON object")
+        try:
+            return getattr(self, f"_check_{tool}")(args, state)
+        except (TypeError, ValueError) as e:
+            return _block("bad-args", f"invalid arguments: {e}")
 
     def record(self, tool: str, args: dict[str, Any], state: RunState) -> None:
         """Update run state after an allowed call has actually run."""
@@ -140,6 +145,8 @@ class PolicyGate:
 
     def _check_run_tests(self, args: dict, state: RunState) -> Decision:
         selector = args.get("selector", "") or ""
+        if not isinstance(selector, str):
+            return _block("bad-selector", "selector must be a string")
         if selector:
             if selector.startswith("-") or ".." in selector or not NODE_ID.match(selector):
                 return _block("bad-selector", "selector must be a plain pytest node id", high=True)

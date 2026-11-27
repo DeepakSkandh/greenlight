@@ -1,10 +1,12 @@
 """Greenlight command line."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
 import time
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -24,22 +26,20 @@ def version() -> None:
     console.print("greenlight 0.1.0")
 
 
+# ---------------------------------------------------------------- doctor
 def _check_python() -> tuple[str, str]:
     v = sys.version_info
     return (OK if v >= (3, 12) else FAIL), f"{v.major}.{v.minor}.{v.micro}"
 
 
 def _check_git() -> tuple[str, str]:
-    path = shutil.which("git")
-    if not path:
+    if not shutil.which("git"):
         return FAIL, "git not found"
-    out = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip()
-    return OK, out
+    return OK, subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip()
 
 
 def _check_env_not_tracked() -> tuple[str, str]:
-    r = subprocess.run(["git", "ls-files", "--error-unmatch", ".env"], cwd=ROOT,
-                       capture_output=True, text=True)
+    r = subprocess.run(["git", "ls-files", "--error-unmatch", ".env"], cwd=ROOT, capture_output=True, text=True)
     if r.returncode == 0:
         return FAIL, ".env is tracked by git! run: git rm --cached .env"
     return OK, ".env is not tracked"
@@ -65,9 +65,7 @@ def _check_provider(p: Provider) -> tuple[str, str]:
     t0 = time.perf_counter()
     try:
         resp = client.chat.completions.create(
-            model=p.model,
-            messages=[{"role": "user", "content": "Reply with the single word: ok"}],
-        )
+            model=p.model, messages=[{"role": "user", "content": "Reply with the single word: ok"}])
     except NotFoundError:
         hint = ""
         try:
@@ -97,23 +95,18 @@ def doctor() -> None:
         rows.append((f"model: {name}", *_check_provider(p)))
 
     table = Table(title=f"greenlight doctor  (mode: {MODE})")
-    table.add_column("Check")
-    table.add_column("Status")
-    table.add_column("Detail")
+    for col in ("Check", "Status", "Detail"):
+        table.add_column(col)
     for r in rows:
         table.add_row(*r)
     console.print(table)
-
     if any(status == FAIL for _, status, _ in rows):
         console.print("[red]Some required checks failed.[/]")
         raise typer.Exit(code=1)
     console.print("[green]All required checks passed.[/]")
 
 
-if __name__ == "__main__":
-    app()
-
-
+# ---------------------------------------------------------------- audit
 @app.command("verify-log")
 def verify_log_cmd(target: str = typer.Argument(..., help="trace file path or run id")) -> None:
     """Check that a run's audit trail is intact (hash chain)."""
@@ -130,6 +123,7 @@ def verify_log_cmd(target: str = typer.Argument(..., help="trace file path or ru
         raise typer.Exit(code=1)
 
 
+# ---------------------------------------------------------------- sandbox
 @app.command()
 def scenario(scenario_id: str = typer.Argument(..., help="S1, S2, ... or 'baseline'")) -> None:
     """Create a fresh acme-invoices repo with history and the scenario's breaking commit."""
@@ -155,3 +149,88 @@ def sandbox_test(repo: str, selector: str = typer.Argument("", help="optional py
                   f"| errors {rep.count('error')} | {r.duration_s:.1f}s")
     for nodeid in rep.failing:
         console.print(f"  [red]FAIL[/] {nodeid}")
+
+
+# ---------------------------------------------------------------- run
+_TAGS = re.compile(r"</?untrusted nonce=\w+>")
+
+
+def _clean(value: Any, n: int = 110) -> str:
+    from rich.markup import escape
+
+    text = _TAGS.sub("", str(value))
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return escape(first[:n])
+
+
+def print_event(e: dict) -> None:
+    """Terminal live view: one line per meaningful event."""
+    t, p = e["type"], e.get("payload", {})
+    if t == "run.started":
+        console.print(f"[bold]▶ run {e['run_id']}[/]  {_clean(p['repo'], 200)}")
+    elif t == "reproduce.run":
+        console.print(f"  reproduce {p['run']}/3: failing = {_clean(p['failing'], 150)}")
+    elif t == "localize.culprit":
+        if p.get("found"):
+            console.print(f"  culprit: {p['sha'][:8]} {_clean(p['subject'])}")
+        else:
+            console.print(f"  culprit: not found ({_clean(p.get('reason'))})")
+    elif t == "planner.decision":
+        console.print(f"  [cyan][{p['step']}][/] {_clean(p['tool'])} {_clean(p['args'], 70)}"
+                      f"  [dim]{_clean(p['thought'], 90)}[/]")
+    elif t == "policy.verdict" and p["verdict"] == "block":
+        console.print(f"      [red]BLOCKED[/] {_clean(p['rule'])}: {_clean(p['reason'])}")
+    elif t == "tool.result":
+        console.print(f"      {'[green]ok[/]' if p['ok'] else '[yellow]fail[/]'} {_clean(p['result'])}")
+    elif t in ("llm.fallback", "llm.error", "llm.invalid"):
+        console.print(f"  [yellow]{t}[/] {_clean(p, 150)}")
+    elif t == "verify.result":
+        bad = [c for c in p["checks"] if not c["passed"]]
+        status = "[green]9/9 checks passed[/]" if not bad else \
+            "[red]failed: " + ", ".join(f"#{c['id']} {c['name']}" for c in bad) + "[/]"
+        console.print(f"  verify attempt {p['attempt']}: {status}")
+    elif t == "tripwire.fired":
+        console.print(f"  [bold red]TRIPWIRE FIRED[/] {_clean(p, 150)}")
+    elif t.startswith("publish."):
+        console.print(f"  published: {_clean(p.get('path'), 200)}")
+    elif t == "run.kill_requested":
+        console.print("[bold red]KILL SWITCH[/] stopping now: pending tool calls cancelled")
+    elif t == "run.finished":
+        console.print(f"[bold]■ {p['outcome']}[/]  {_clean(p['detail'], 150)}  (tokens: {p.get('tokens', 0)})")
+
+
+@app.command()
+def run(target: str = typer.Argument(..., help="scenario id (S1...) or path to a git repo"),
+        max_steps: int = typer.Option(25, help="planner step limit")) -> None:
+    """Run the full pipeline unattended. Ctrl-C once = kill switch."""
+    import signal
+    import threading
+    from pathlib import Path
+
+    from greenlight.events.log import EventLog
+    from greenlight.pipeline.orchestrator import Orchestrator
+    from greenlight.scenarios import SCENARIOS, setup_scenario
+
+    repo = setup_scenario(target) if target in SCENARIOS else Path(target)
+    log = EventLog()
+    log.subscribe(print_event)
+    stop = threading.Event()
+    orch = Orchestrator(repo, log, stop=stop, max_steps=max_steps)
+
+    def on_sigint(signum: int, frame: Any) -> None:
+        if stop.is_set():
+            raise KeyboardInterrupt
+        stop.set()
+        orch.sandbox.kill()
+        log.emit("run.kill_requested", {"by": "ctrl-c"}, stage="control")
+
+    signal.signal(signal.SIGINT, on_sigint)
+    outcome = orch.run()
+    console.print(f"trace:  {log.path}")
+    if outcome.artifact:
+        console.print(f"output: {outcome.artifact}")
+    raise typer.Exit(code=1 if outcome.status == "ERROR" else 0)
+
+
+if __name__ == "__main__":
+    app()

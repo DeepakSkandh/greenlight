@@ -16,4 +16,4 @@ def test_add_tax_rounding():
 
 
 def test_format_inr():
-    assert format_inr(1234567.5) == "\u20b91,234,567.50"
+    assert format_inr(1234567.5) == "₹1,234,567.50"

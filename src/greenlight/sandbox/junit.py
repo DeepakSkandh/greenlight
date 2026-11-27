@@ -10,13 +10,15 @@ MAX_BYTES = 2_000_000
 
 @dataclass
 class TestCase:
+    __test__ = False          # tell pytest this is not a test class
     nodeid: str
-    outcome: str          # passed | failed | error | skipped
+    outcome: str              # passed | failed | error | skipped
     message: str = ""
 
 
 @dataclass
 class TestReport:
+    __test__ = False
     cases: list[TestCase] = field(default_factory=list)
 
     def count(self, outcome: str) -> int:

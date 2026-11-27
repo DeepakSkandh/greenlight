@@ -52,6 +52,11 @@ def test_read_too_many_lines_blocked(gate):
     assert blocked(gate.check("read_file", {"path": "src/app.py", "start": 1, "end": 500}, RunState()))
 
 
+def test_garbage_args_blocked_not_crash(gate):
+    assert blocked(gate.check("read_file", {"path": "src/app.py", "start": "abc"}, RunState()))
+    assert blocked(gate.check("read_file", ["not", "a", "dict"], RunState()))
+
+
 # ----- editing -----
 def test_normal_edit_allowed(gate):
     args = {"path": "src/app.py", "old": "return 1", "new": "return 2"}

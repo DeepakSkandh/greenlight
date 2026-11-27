@@ -44,3 +44,21 @@ def scrub(obj: Any) -> Any:
 
 def contains_secret(text: str) -> bool:
     return scrub_text(text) != text
+
+
+ALLOWED_LINK_HOSTS = ("github.com", "docs.python.org", "pypi.org")
+
+
+def sanitize_outbound(text: str, max_len: int = 20000) -> str:
+    """Everything that leaves Greenlight (PR bodies, issues) goes through here."""
+    text = scrub_text(text)
+    text = re.sub(r"@(?=[A-Za-z0-9])", "@​", text)          # no pinging real people
+
+    def _link(m: re.Match) -> str:
+        url = m.group(0)
+        host = re.match(r"https?://([^/\s]+)", url).group(1).lower()
+        ok = any(host == h or host.endswith("." + h) for h in ALLOWED_LINK_HOSTS)
+        return url if ok else "[link removed]"
+
+    text = re.sub(r"https?://[^\s)\]>]+", _link, text)
+    return text[:max_len]

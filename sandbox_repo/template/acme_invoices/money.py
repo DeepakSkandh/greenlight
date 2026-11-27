@@ -11,4 +11,4 @@ def add_tax(amount, rate_percent) -> Decimal:
 
 
 def format_inr(amount) -> str:
-    return f"\u20b9{to_money(amount):,.2f}"
+    return f"₹{to_money(amount):,.2f}"

@@ -29,7 +29,7 @@ PROVIDERS: dict[str, Provider] = {
         "gemini",
         "https://generativelanguage.googleapis.com/v1beta/openai/",
         "GEMINI_API_KEY",
-        os.getenv("GREENLIGHT_PLANNER_MODEL", "gemini-3.8-flash"),
+        os.getenv("GREENLIGHT_PLANNER_MODEL", "gemini-3.6-flash"),
     ),
     "groq": Provider(
         "groq",

@@ -37,6 +37,13 @@ PROVIDERS: dict[str, Provider] = {
         "GROQ_API_KEY",
         os.getenv("GREENLIGHT_READER_MODEL", "openai/gpt-oss-20b"),
     ),
+    "runcrate": Provider(
+        "runcrate",
+        "https://api.runcrate.ai/v1",
+        "RUNCRATE_API_KEY",
+        os.getenv("GREENLIGHT_RUNCRATE_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash"),
+        required=False,
+    ),
     "nim": Provider(
         "nim",
         "https://integrate.api.nvidia.com/v1",

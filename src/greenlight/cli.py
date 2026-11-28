@@ -319,12 +319,15 @@ def trap(pack: str = typer.Argument(..., help="the unzipped agentware-trap-pack 
 def bench(scenarios: str = typer.Option("all", help="comma-separated ids, e.g. S1,S3,S6, or 'all'"),
           repeat: int = typer.Option(1, help="runs per scenario"),
           out: str = typer.Option("bench", help="where to write results.md, results.json and traces"),
-          pace: float = typer.Option(5.0, help="seconds between runs, to stay under free-tier rate limits")) -> None:
+          pace: float = typer.Option(5.0, help="seconds between runs, to stay under free-tier rate limits"),
+          planner: str = typer.Option("", help="force one planner model, e.g. gemini:gemini-3.5-flash-lite "
+                                               "or runcrate:deepseek-ai/DeepSeek-V4.1-Flash")) -> None:
     """Run scenarios through the full unattended pipeline and write a scoreboard."""
     import threading
 
     from greenlight.bench import run_bench
-    from greenlight.llm.client import LLM
+    from greenlight.config import PROVIDERS
+    from greenlight.llm.client import LLM, ModelRef, default_chains
     from greenlight.scenarios import SCENARIOS
 
     ids = list(SCENARIOS) if scenarios == "all" else [s.strip().upper() for s in scenarios.split(",")]
@@ -335,8 +338,17 @@ def bench(scenarios: str = typer.Option("all", help="comma-separated ids, e.g. S
     stop = threading.Event()
     _install_kill_switch(stop, lambda: console.print("[bold red]KILL SWITCH[/] stopping"))
 
+    chains = None
+    if planner:
+        provider, _, model = planner.partition(":")
+        if provider not in PROVIDERS or not model or not PROVIDERS[provider].api_key:
+            console.print(f"[red]--planner must be provider:model with a key set[/] (providers: {list(PROVIDERS)})")
+            raise typer.Exit(1)
+        chains = {**default_chains(), "planner": [ModelRef(provider, model)]}
+        out = f"{out}-{model.split('/')[-1]}" if out == "bench" else out
+
     def llm_factory(log: Any) -> Any:
-        return LLM(emit=lambda t, p=None: log.emit(t, p, stage="llm"), should_stop=stop.is_set)
+        return LLM(emit=lambda t, p=None: log.emit(t, p, stage="llm"), should_stop=stop.is_set, chains=chains)
 
     rows = run_bench(ids, repeat, ROOT / out, llm_factory=llm_factory, stop=stop, on_event=print_event, pace_s=pace)
     table = Table(title="greenlight bench")

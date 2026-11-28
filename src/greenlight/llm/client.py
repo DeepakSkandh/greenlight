@@ -28,8 +28,10 @@ STYLES: dict[str, dict[str, Any]] = {
     # min_interval: seconds between calls to one provider, so free tiers are not hit in bursts
     "gemini": {"tools": False, "extra": {"reasoning_effort": "low"}, "timeout": 20, "min_interval": 4.0},
     "groq": {"tools": True, "extra": {}, "min_interval": 2.0},
+    "runcrate": {"tools": False, "extra": {}, "min_interval": 2.0},
     "nim": {"tools": False, "extra": {}, "min_interval": 1.0},
 }
+QUOTA_COOLDOWN = 15       # calls a model sits out when it is still rate-limited after waiting
 MAX_RATE_WAIT_S = 30
 BREAKER_STRIKES = 2       # consecutive failures before a model is benched
 BREAKER_COOLDOWN = 5      # calls a benched model sits out
@@ -42,11 +44,14 @@ class ModelRef:
 
 
 def default_chains() -> dict[str, list[ModelRef]]:
+    # Separate free quotas, best first. Optional providers are skipped when their key is not set.
     planner = [
         ModelRef("gemini", PROVIDERS["gemini"].model),     # gemini-3.6-flash via .env
+        ModelRef("gemini", "gemini-3.5-flash-lite"),       # same key, its own per-model quota
         ModelRef("groq", "openai/gpt-oss-120b"),
+        ModelRef("runcrate", PROVIDERS["runcrate"].model), # optional: RUNCRATE_API_KEY
         ModelRef("gemini", "gemini-3.8-flash"),
-        ModelRef("nim", PROVIDERS["nim"].model),
+        ModelRef("nim", PROVIDERS["nim"].model),           # optional: NVIDIA_API_KEY
     ]
     reader = [ModelRef("groq", PROVIDERS["groq"].model), ModelRef("gemini", "gemini-3.5-flash-lite")]
 
@@ -183,9 +188,15 @@ class LLM:
             self._pause(wait)
         self._last_call[provider] = time.monotonic()
 
-    def _record(self, ref: ModelRef, ok: bool) -> None:
+    def _record(self, ref: ModelRef, ok: bool, quota: bool = False) -> None:
         if ok:
             self._strikes[ref] = 0
+            return
+        if quota:     # still rate-limited after waiting: the quota is likely used up, bench it for longer
+            self._strikes[ref] = 0
+            self._cooldown[ref] = QUOTA_COOLDOWN
+            self.emit("llm.circuit_open", {"model": ref.model, "sits_out_calls": QUOTA_COOLDOWN,
+                                           "reason": "rate-limited after waiting"})
             return
         self._strikes[ref] = self._strikes.get(ref, 0) + 1
         if self._strikes[ref] >= BREAKER_STRIKES:
@@ -215,7 +226,7 @@ class LLM:
                     self._record(ref, True)
                     result.fallbacks = fallbacks
                     return result
-                self._record(ref, False)
+                self._record(ref, False, quota=result.endswith("RateLimitError"))
                 last = result
                 fallbacks += 1
                 self.emit("llm.fallback", {"role": role, "from": ref.model, "reason": last})

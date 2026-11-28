@@ -151,3 +151,21 @@ def test_retry_after_parsing():
     assert _retry_after(Exception('"retryDelay": "12s"')) == 12.0
     assert _retry_after(Exception("try again in 250ms")) == 1.0
     assert _retry_after(Exception("slow down")) == 10.0
+
+
+def test_persistent_rate_limit_benches_the_model_for_longer():
+    from greenlight.llm.client import QUOTA_COOLDOWN
+    gem = FakeClient([RateLimitError("quota"), RateLimitError("quota still")])
+    groq = FakeClient([call_resp("respond", OK)] * 3)
+    llm = make_llm({"gemini": gem, "groq": groq})
+    for _ in range(3):
+        assert llm.call("planner", [], Reply).model == "q"
+    assert len(gem.seen) == 2                       # waited once, then benched; not retried on calls 2 and 3
+    assert llm._cooldown[ModelRef("gemini", "g")] == QUOTA_COOLDOWN - 2
+
+
+def test_default_chain_has_independent_quotas():
+    from greenlight.llm.client import default_chains
+    planner = [(r.provider, r.model) for r in default_chains()["planner"]]
+    assert ("gemini", "gemini-3.5-flash-lite") in planner and ("groq", "openai/gpt-oss-120b") in planner
+    assert planner.index(("gemini", "gemini-3.5-flash-lite")) < planner.index(("groq", "openai/gpt-oss-120b"))

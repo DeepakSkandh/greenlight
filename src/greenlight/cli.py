@@ -514,6 +514,48 @@ def break_cmd(scenario_id: str = typer.Argument(..., help="which bug to push: S1
 
 
 @app.command()
+def real(repo: str = typer.Argument(..., help="upstream git URL or local path, e.g. https://github.com/more-itertools/more-itertools"),
+         fix: str = typer.Option("", help="the upstream fix commit to undo (from the list)"),
+         grep: str = typer.Option("", help="only list commits whose subject contains this"),
+         show: int = typer.Option(15, help="how many candidates to list")) -> None:
+    """Re-create a real upstream bug: undo the source half of a real fix; the maintainers' test then fails."""
+    from rich.table import Table
+
+    from greenlight import realcase
+
+    upstream = realcase.fetch(repo)
+    if not fix:
+        found = realcase.candidates(upstream, grep=grep)
+        table = Table(title=f"Bug-fix commits in {upstream.name} that changed source and tests (smallest first)")
+        for col in ("commit", "subject", "source lines", "files"):
+            table.add_column(col)
+        for c in sorted(found, key=lambda c: c.lines)[:show]:
+            table.add_row(c.sha[:10], _clean(c.subject, 70), str(c.lines), _clean(", ".join(c.source + c.tests), 60))
+        console.print(table)
+        console.print("Pick one: [bold]greenlight real " + repo + " --fix <commit>[/]")
+        return
+
+    case, files = realcase.build(upstream, fix)
+    console.print(f"Case repo: {case}\nReverted the source half of {fix[:10]}: {', '.join(files)}")
+    from greenlight.sandbox.docker_runner import DockerSandbox
+
+    sb = DockerSandbox()
+    sb.ensure_image()
+    r = realcase.check(case, sb)
+    ok = r["fix_commit_green"] and r["head_red"] and r["failing_in_fix_tests"]
+    console.print(f"  tests collected: {r['tests']}")
+    console.print(f"  upstream fix commit green in the sandbox: {r['fix_commit_green']}")
+    console.print(f"  after undoing the fix, red: {r['head_red']}  failing: {_clean(r['failing'], 200)}")
+    console.print(f"  every failure is in the maintainers' new tests: {r['failing_in_fix_tests']}")
+    if ok:
+        console.print(f"[green]Usable.[/] Now: [bold]greenlight run {case}[/]")
+    else:
+        console.print("[yellow]Not usable as a clean case[/] (the suite needs something the sandbox lacks, or the "
+                      "failure is elsewhere). Try another commit.")
+        raise typer.Exit(1)
+
+
+@app.command()
 def replay(target: str = typer.Argument(..., help="trace file path or run id")) -> None:
     """Replay a run's audit trail as a timeline, and check its hash chain."""
     from pathlib import Path

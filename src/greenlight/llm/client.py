@@ -109,6 +109,32 @@ def extract_json(text: str) -> Any:
     return obj
 
 
+_BAR = "[\uff5c|]"                                  # DeepSeek writes a fullwidth bar: <｜DSML｜ ...>
+_INVOKE = re.compile(rf"<{_BAR}DSML{_BAR}\s*invoke\s+name=\"([A-Za-z_][\w]*)\"\s*>(.*?)(?:</{_BAR}DSML{_BAR}\s*invoke>|$)", re.S)
+_PARAM = re.compile(rf"<{_BAR}DSML{_BAR}\s*parameter\s+name=\"([A-Za-z_][\w]*)\"[^>]*>(.*?)</{_BAR}DSML{_BAR}\s*parameter>", re.S)
+
+
+def parse_markup_call(text: str) -> dict | None:
+    """DeepSeek sometimes answers in its native tool-call markup instead of JSON. Read the first call.
+
+    Returns {"thought", "tool", "args"} or None if the text has no well-formed call. Values that parse as
+    JSON (numbers, lists) are decoded; everything else stays a string. The gate checks the result as usual.
+    """
+    m = _INVOKE.search(text or "")
+    if not m:
+        return None
+    args: dict[str, Any] = {}
+    for name, raw in _PARAM.findall(m.group(2)):
+        value = raw.strip("\n")
+        try:
+            decoded = json.loads(value)
+            args[name] = decoded if not isinstance(decoded, str) else value
+        except ValueError:
+            args[name] = value
+    thought = args.pop("thought", "") or text[:m.start()].split("<")[0].strip()
+    return {"thought": str(thought)[:1400], "tool": m.group(1), "args": args}
+
+
 def _is_bad_request(e: Exception) -> bool:
     return type(e).__name__ == "BadRequestError" or getattr(e, "status_code", None) == 400
 
@@ -331,4 +357,7 @@ class LLM:
             thought = str(args.pop("thought", "") or msg.content or "")[:1400]
             return {"thought": thought, "tool": name, "args": args}, "native", raw
         text = msg.content or ""
+        markup = parse_markup_call(text)
+        if markup is not None:
+            return markup, "markup", text
         return extract_json(text), "text", text

@@ -8,7 +8,7 @@ install:          ## install into the active Python environment
 doctor:           ## check Docker, the sandbox image and every model key
 	greenlight doctor
 
-test:             ## 136 tests; 2 need Docker
+test:             ## 141 tests; 2 need Docker
 	pytest -q
 
 demo:             ## one unattended run: red build in, verified PR out

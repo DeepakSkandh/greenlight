@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from greenlight.llm.client import LLMResult
-from greenlight.sandbox.docker_runner import RunResult
+from greenlight.sandbox.docker_runner import RunResult, exclude_scratch
 from greenlight.sandbox.junit import TestCase, TestReport, parse_junit
 
 FAILING = "tests/test_paginate.py::test_page_count_rounds_up"
@@ -44,6 +44,7 @@ class LocalSandbox:
     def run_tests(self, repo, selector=""):
         repo = Path(repo)
         (repo / ".gl").mkdir(exist_ok=True)
+        exclude_scratch(repo)
         junit = repo / ".gl" / "junit.xml"
         junit.unlink(missing_ok=True)
         cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={junit}"]

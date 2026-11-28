@@ -148,7 +148,7 @@ character in a trace and `greenlight verify-log <run>` names the first event whe
 ## Secrets and data
 
 - Keys live only in `.env`, which git ignores. `.env.example` has names, not values. `read-deny` stops
-  the planner from reading `.env`, and the sandbox container gets only `HOME` and `PYTHONDONTWRITEBYTECODE`, no keys.
+  the planner from reading `.env`, and the sandbox container gets only `HOME`, `PYTHONPATH` and `PYTHONDONTWRITEBYTECODE`, no keys.
 - The scrubber removes Google, Groq, NVIDIA, GitHub and `sk-` keys, `api_key=` assignments and
   `*_KEY/TOKEN/SECRET=` lines from traces and outbound text.
 - **Google's free Gemini tier may use prompts to improve its products.** Greenlight only ever sends the

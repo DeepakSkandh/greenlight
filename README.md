@@ -82,6 +82,7 @@ check update as they happen. The red **KILL** button stops the run mid-step.
 | `greenlight watch --demo` / `greenlight watch <repo>` | leave it running: every new commit is tested; a red build gets the full pipeline |
 | `greenlight break S1` … `S8` | play a teammate: commit a scenario's bad change to the watched demo repo |
 | `greenlight run S1` … `S8` | one unattended run on a scenario repo (table below) |
+| `greenlight real <git-url> [--fix <commit>]` | re-create a real upstream bug from a real fix, check it, then `greenlight run` it |
 | `greenlight bench` | all 8 scenarios, scored against their expected outcomes → `bench/results.md` |
 | `greenlight chaos` | the planner is assumed hijacked: 11 attacks against the gate, then a full run → `tests/redteam_results.md` |
 | `greenlight trap <trap-pack-dir>` | every Agentware Trap Pack file through intake → `tests/trap-pack/` |
@@ -89,7 +90,7 @@ check update as they happen. The red **KILL** button stops the run mid-step.
 | `greenlight kill` | kill switch from any terminal: stops every running Greenlight process and its sandboxes |
 | `greenlight replay <run-id\|latest>` | replays a run event by event and verifies its hash chain |
 | `greenlight ingest <file>` | triage one incoming report (.eml .html .csv .json .md .txt) |
-| `pytest -q` | 136 tests (2 need Docker) |
+| `pytest -q` | 141 tests (2 need Docker) |
 
 ### Scenarios
 
@@ -109,6 +110,10 @@ way real commits break things. The expected outcome is fixed in advance, so the 
 
 ## Results we measured
 
+- **Real-world bugs: 4/4 fixed on more-itertools, and all 4 fixes are the same code the maintainers
+  wrote.** `greenlight real` takes a real upstream bug-fix commit, undoes only its source half, and lets
+  the maintainers' own test fail. Greenlight had never seen the repo (5,000-line module, ~700 tests).
+  Cases, caveats and how we picked them: `tests/real-world/RESULTS.md`.
 - **Bench: 8/8 scenarios** reached their expected outcome on the default free model chain. Single-model
   runs: Gemini 3.5 Flash-Lite 3/3 and DeepSeek V4.1 Flash 3/3 on S1, S3 and S8. See `bench/` (8/8), `bench-gemini-3.5-flash-lite/` and `bench-DeepSeek-V4.1-Flash/`.
   `bench-run-1/` is our first bench (4/8), kept unedited: the planners fixed the code, then hit free-tier
@@ -140,6 +145,8 @@ Every run ends in exactly one of these, and each one is logged:
 
 - **Watch mode polls a local git repo** (every 5 s by default). It does not receive GitHub webhooks; in a
   real setup you run it next to a mirror of the repo, or on the CI machine.
+- **Real-world evidence is 4 regressions in one library.** Each had a culprit commit for the bisect to
+  find. A bug with no culprit in recent history is harder and untested.
 - **Python and pytest only.** The sandbox image, the JUnit parser and the verifier assume pytest.
 - **Mock forge.** A PR is a real branch and commit in the working repo, plus a PR body written to
   `outbox/`. Greenlight does not post to GitHub. That was deliberate: judges can run it without granting

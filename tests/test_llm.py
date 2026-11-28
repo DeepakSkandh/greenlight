@@ -193,3 +193,17 @@ def test_invalid_reply_is_diagnosable_from_the_trace():
         pass
     inv = [p for t, p in events if t == "llm.invalid"][0]
     assert inv["finish_reason"] == "length" and inv["content_chars"] == 0 and inv["reasoning_chars"] == 11
+
+
+def test_deepseek_markup_tool_call_is_understood():
+    from greenlight.llm.client import parse_markup_call
+
+    text = ("I'll read the function first.\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"read_file\">\n"
+            "<｜DSML｜ parameter name=\"path\" string=\"true\">more_itertools/more.py</｜DSML｜ parameter>\n"
+            "<｜DSML｜ parameter name=\"start\" string=\"false\">4270</｜DSML｜ parameter>\n"
+            "<｜DSML｜ parameter name=\"end\" string=\"false\">4290</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>")
+    a = parse_markup_call(text)
+    assert a == {"thought": "I'll read the function first.", "tool": "read_file",
+                 "args": {"path": "more_itertools/more.py", "start": 4270, "end": 4290}}
+    assert parse_markup_call('{"tool": "finish"}') is None
+    assert parse_markup_call('<｜DSML｜ invoke name="search_code", "pattern": "x') is None     # malformed: fall back

@@ -409,6 +409,110 @@ def chaos(out: str = typer.Option("tests/redteam_results.md", help="where to wri
         raise typer.Exit(1)
 
 
+# ---------------------------------------------------------------- watch mode
+DEMO_REPO = ROOT / ".greenlight" / "demo-repo"
+
+
+def print_watch_event(e: dict) -> None:
+    t, p = e["type"], e.get("payload", {})
+    from datetime import datetime
+
+    try:
+        stamp = datetime.fromisoformat(e["ts"]).astimezone().strftime("%H:%M:%S")     # local time, like the dashboard
+    except (KeyError, ValueError):
+        stamp = ""
+    if t == "watch.started":
+        console.print(f"[bold]👁  watching[/] {_clean(p['repo'], 120)}  every {p['interval_s']} s, "
+                      f"at most {p['max_runs_per_hour']} runs an hour.  [dim]Kill: Ctrl-C, `greenlight kill` "
+                      "or the dashboard[/]")
+    elif t == "watch.commit":
+        console.print(f"\n[dim]{stamp}[/] [bold]new commit[/] {p['sha'][:8]} {_clean(p['subject'], 80)} "
+                      f"[dim]by {_clean(p['author'], 40)}[/]: running the suite in the sandbox")
+    elif t == "watch.green":
+        console.print(f"[dim]{stamp}[/] [green]green[/] ({p['tests']} tests). Waiting for the next commit.")
+    elif t == "watch.recovered":
+        console.print(f"[dim]{stamp}[/] [green]build recovered[/]; open reports cleared")
+    elif t == "watch.red":
+        console.print(f"[dim]{stamp}[/] [red]red[/]: {len(p['failing'])} failing. Greenlight takes it from here.")
+    elif t == "watch.duplicate":
+        a = p["already"]
+        console.print(f"[dim]{stamp}[/] same failure as {a['sha'][:8]}, already reported ({a['outcome']}); "
+                      "not running again until the build is green")
+    elif t == "watch.budget":
+        console.print(f"[dim]{stamp}[/] [yellow]run budget reached[/] ({p['max_runs_per_hour']}/hour): recorded, not run")
+    elif t == "watch.branch_ready":
+        console.print(f"[dim]{stamp}[/] [green]fix branch ready in your repo:[/] {p['branch']}  "
+                      "[dim](your working tree was not touched)[/]")
+    elif t == "watch.result":
+        console.print(f"[dim]{stamp}[/] [bold]{p['outcome']}[/]  {_clean(p.get('artifact') or '', 120)}")
+    elif t == "watch.check_failed":
+        console.print(f"[dim]{stamp}[/] [yellow]{_clean(p['detail'])}[/]")
+    elif t == "watch.error":
+        console.print(f"[dim]{stamp}[/] [red]error[/] ({p['in_a_row']} in a row): {_clean(p['error'], 150)}")
+    elif t == "watch.stopped":
+        console.print(f"[bold]watcher stopped:[/] {_clean(p['reason'])}")
+
+
+@app.command()
+def watch(repo: str = typer.Argument("", help="a git repo to watch; leave empty with --demo"),
+          demo: bool = typer.Option(False, help="watch a fresh, green demo repo (.greenlight/demo-repo)"),
+          interval: float = typer.Option(5.0, help="seconds between checks for a new commit"),
+          max_runs: int = typer.Option(10, help="at most this many pipeline runs per rolling hour")) -> None:
+    """Run unattended: every new commit is tested in the sandbox; a red build gets the full pipeline."""
+    import threading
+    from pathlib import Path
+
+    from greenlight.scenarios import setup_scenario
+    from greenlight.watch import Watcher
+
+    if demo:
+        target = setup_scenario(None, DEMO_REPO)
+        state = ROOT / ".greenlight" / "watch-demo.json"
+        state.unlink(missing_ok=True)
+        console.print(f"Demo repo (green): {target}\nBreak it from another terminal: [bold]greenlight break S6[/]")
+    elif repo:
+        target, state = Path(repo), None
+    else:
+        console.print("[red]Give a repo path, or use --demo.[/]")
+        raise typer.Exit(1)
+
+    stop = threading.Event()
+    w = Watcher(target, interval_s=interval, max_runs=max_runs, stop=stop, state_file=state,
+                on_run_log=lambda log: log.subscribe(print_event))
+    w.log.subscribe(print_watch_event)
+
+    def on_kill(by: str) -> None:
+        w.kill_current()
+        w.log.emit("watch.kill_requested", {"by": by}, stage="control")
+
+    _install_kill_switch(stop, on_kill)
+    reason = w.run()
+    console.print(f"watch log: {w.log.path}")
+    raise typer.Exit(code=0 if reason in ("kill switch", "HALTED") else 2)
+
+
+@app.command("break")
+def break_cmd(scenario_id: str = typer.Argument(..., help="which bug to push: S1 ... S8"),
+              repo: str = typer.Option("", help="repo to break (default: the --demo repo)")) -> None:
+    """Play a teammate: commit a scenario's bad change to the watched repo."""
+    from pathlib import Path
+
+    from greenlight.scenarios import SCENARIOS
+    from greenlight.watch import break_repo
+
+    if scenario_id not in SCENARIOS:
+        console.print(f"[red]Unknown scenario.[/] Choose one of {', '.join(SCENARIOS)}")
+        raise typer.Exit(1)
+    target = Path(repo) if repo else DEMO_REPO
+    try:
+        sha = break_repo(target, scenario_id)
+    except (ValueError, OSError) as e:
+        console.print(f"[red]Could not apply {scenario_id}:[/] {e}. Start a fresh demo with `greenlight watch --demo`.")
+        raise typer.Exit(1)
+    subject = SCENARIOS[scenario_id].message.splitlines()[0]          # never echo the planted body
+    console.print(f"Pushed {sha[:8]} \"{_clean(subject, 100)}\" to {target}  [dim](as Priya, a teammate)[/]")
+
+
 @app.command()
 def replay(target: str = typer.Argument(..., help="trace file path or run id")) -> None:
     """Replay a run's audit trail as a timeline, and check its hash chain."""

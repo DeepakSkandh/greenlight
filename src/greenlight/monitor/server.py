@@ -46,6 +46,26 @@ def find_trace(root: Path, target: str) -> Path | None:
     return partial[0] if len(partial) == 1 else None
 
 
+def watch_status(root: Path) -> dict[str, Any]:
+    """The newest watcher log: is it watching, and its last few events (raw; the page renders them as text)."""
+    logs = sorted((root / "traces" / "watch").glob("run-watch-*.jsonl"), key=lambda p: p.stat().st_mtime)
+    if not logs:
+        return {"state": "none", "events": []}
+    events = []
+    for line in logs[-1].read_text(errors="replace").splitlines()[-40:]:
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    started = next((e for e in events if e.get("type") == "watch.started"), None)
+    stopped = bool(events) and events[-1].get("type") == "watch.stopped"
+    return {"state": "stopped" if stopped else "watching", "log": logs[-1].name,
+            "repo": (started or {}).get("payload", {}).get("repo", ""),
+            "interval_s": (started or {}).get("payload", {}).get("interval_s"),
+            "events": [{"ts": e.get("ts", ""), "type": e.get("type", ""), "payload": e.get("payload", {})}
+                       for e in events if e.get("type") != "watch.started"][-6:]}
+
+
 def summarize(path: Path) -> dict[str, Any]:
     lines = [l for l in path.read_text(errors="replace").splitlines() if l.strip()]
     first = json.loads(lines[0]) if lines else {}
@@ -120,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 ok, count, message = verify_log(path)
                 self._json(HTTPStatus.OK, {"ok": ok, "events": count, "message": message})
+        elif url.path == "/api/watch":
+            self._json(HTTPStatus.OK, watch_status(self.mon.root))
         elif url.path == "/api/stream":
             self._stream(q.get("run", "latest"))
         else:

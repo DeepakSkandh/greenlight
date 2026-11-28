@@ -59,6 +59,10 @@
   .metric.alert b { color: var(--red); }
   .list { padding: 8px 14px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
   .list .empty { color: var(--muted); }
+  .watch-on { color: var(--ok, #3fb950); font-weight: 600; }
+  .watch-off { color: var(--muted); font-weight: 600; }
+  .watch-ev { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); }
+  .watch-ev.ok { color: var(--ok, #3fb950); } .watch-ev.bad { color: var(--bad, #f85149); }
   .check { display: flex; gap: 8px; align-items: baseline; }
   .check .icon { width: 16px; flex: none; text-align: center; font-weight: 700; }
   .check.ok .icon { color: var(--green); } .check.no .icon { color: var(--red); }
@@ -95,6 +99,10 @@
     <div id="timeline"></div>
   </section>
   <aside>
+    <section class="card">
+      <h2>Watcher (runs by itself)</h2>
+      <div class="list" id="watch"><span class="empty">No watcher running. Start one: greenlight watch --demo</span></div>
+    </section>
     <section class="card">
       <h2>Run</h2>
       <div class="metrics">
@@ -179,7 +187,7 @@ function handle(ev) {
   if (!S.start) S.start = Date.parse(ev.ts);
   if (ev.stage && !["llm", "control"].includes(ev.stage)) { S.stage = ev.stage; S.seen.add(ev.stage); }
   switch (t) {
-    case "run.started": row(ev, "big", "▶ Run started: " + clean(p.input || p.repo || "", 120), p.mode ? "mode: " + p.mode : ""); setStatus("running", "running"); break;
+    case "run.started": row(ev, "big", "▶ Run started: " + clean(p.input || p.repo || "", 120), (p.mode ? "mode: " + p.mode : "") + (p.commit ? " · triggered by commit " + clean(p.commit, 8) + " " + clean(p.subject || "", 80) + (p.author ? " (" + clean(p.author, 40) + ")" : "") : "")); setStatus("running", "running"); break;
     case "pipeline.started": row(ev, "quiet", "Pipeline started at " + String(p.head || "").slice(0, 8)); break;
     case "intake.report": row(ev, "", `Input: ${p.type}, ${p.size} bytes, ${(p.problems || []).length} data problems`, p.hidden_chars ? "content hidden from humans found" : ""); break;
     case "intake.flags": if (p.suspected_injection) { const r = [...new Set(p.flags.map(f => f.rule))].join(", "); row(ev, "bad", "Injection signals: " + r); safety("alert", "Injection signals in input: " + r); } else row(ev, "quiet", "No injection signals"); break;
@@ -269,6 +277,37 @@ fetch("/api/scenarios").then(r => r.json()).then(list => {
 });
 setInterval(() => { if (S && S.start) $("elapsed").textContent = (((S.end || Date.now()) - S.start) / 1000).toFixed(1) + "s"; }, 200);
 setInterval(refreshRuns, 4000);
+function watchLine(e) {
+  const p = e.payload || {}, sha = (p.sha || "").slice(0, 8);
+  switch (e.type) {
+    case "watch.commit": return ["", "New commit " + sha + " " + clean(p.subject || "", 60) + " by " + clean(p.author || "", 30)];
+    case "watch.green": return ["ok", "Green (" + p.tests + " tests). Waiting for the next commit."];
+    case "watch.red": return ["bad", "Red at " + sha + ": " + (p.failing || []).length + " failing. Running the pipeline."];
+    case "watch.run": return ["", "Pipeline run " + clean(p.run || "", 40)];
+    case "watch.branch_ready": return ["ok", "Fix branch ready: " + clean(p.branch || "", 40) + " (working tree untouched)"];
+    case "watch.result": return [p.outcome === "VERIFIED_PR" ? "ok" : "bad", "Result: " + clean(p.outcome || "", 40)];
+    case "watch.duplicate": return ["", "Same failure as before at " + sha + ": already reported, not re-run"];
+    case "watch.recovered": return ["ok", "Build recovered: open reports cleared"];
+    case "watch.budget": return ["bad", "Run budget reached: recorded, not run"];
+    case "watch.error": return ["bad", "Error (" + p.in_a_row + " in a row): " + clean(p.error || "", 80)];
+    case "watch.kill_requested": return ["bad", "Kill switch (" + clean(p.by || "", 20) + ")"];
+    case "watch.stopped": return ["bad", "Stopped: " + clean(p.reason || "", 60)];
+    default: return ["", clean(e.type, 40)];
+  }
+}
+async function refreshWatch() {
+  let w; try { w = await (await fetch("/api/watch")).json(); } catch { return; }
+  const box = $("watch"); box.replaceChildren();
+  if (w.state === "none") { box.append(el("span", "empty", "No watcher running. Start one: greenlight watch --demo")); return; }
+  const repo = (w.repo || "").split("/").pop();
+  box.append(el("div", w.state === "watching" ? "watch-on" : "watch-off",
+    (w.state === "watching" ? "● Watching " : "■ Stopped: ") + clean(repo, 40) + (w.state === "watching" && w.interval_s ? " · every " + w.interval_s + " s" : "")));
+  for (const e of w.events.slice().reverse()) {
+    const [kind, text] = watchLine(e);
+    box.append(el("div", "watch-ev " + kind, hhmmss(e.ts) + "  " + text));
+  }
+}
+refreshWatch(); setInterval(refreshWatch, 2000);
 S = fresh(); renderStages(); metrics(); connect();
 </script>
 </body>

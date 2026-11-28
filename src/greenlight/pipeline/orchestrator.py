@@ -44,8 +44,9 @@ def _git(repo: Path, *args: str) -> str:
 class Orchestrator:
     def __init__(self, repo: Path | str, log: Any, sandbox: Any = None, llm: Any = None,
                  stop: threading.Event | None = None, max_steps: int = 25, deadline_s: float = 600,
-                 forge: Any = None) -> None:
+                 forge: Any = None, trigger: dict | None = None) -> None:
         self.repo = Path(repo).resolve()
+        self.trigger = trigger or {}
         self.log = log
         self.stop = stop or threading.Event()
         if sandbox is None:
@@ -63,7 +64,8 @@ class Orchestrator:
 
     # ---------- entry ----------
     def run(self) -> Outcome:
-        self.log.emit("run.started", {"mode": "ci", "repo": str(self.repo)}, stage="intake")
+        self.log.emit("run.started", {"mode": self.trigger.get("mode", "ci"), "repo": str(self.repo),
+                                      **{k: v for k, v in self.trigger.items() if k != "mode"}}, stage="intake")
         outcome = self.run_pipeline()
         self.log.emit("run.finished", {"outcome": outcome.status, "detail": outcome.detail,
                                        "artifact": outcome.artifact,

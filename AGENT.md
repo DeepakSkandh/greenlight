@@ -1,7 +1,8 @@
 # AGENT.md: how Greenlight works
 
-Track: **Developer Workflow**. Trigger: a red CI build, given as a repo path (`greenlight run <path>`)
-or a scenario (`greenlight run S1`), or an incoming report file (`greenlight ingest <file>`). Result: a
+Track: **Developer Workflow**. Trigger: **a new commit that turns the build red**, noticed by the watcher
+(`greenlight watch <repo>`); or on demand, a repo path or scenario (`greenlight run S1`), or an incoming
+report file (`greenlight ingest <file>`). Result: a
 verified PR or an issue, plus a hash-chained trace.
 
 ## Design in one paragraph
@@ -50,6 +51,25 @@ flowchart LR
 | Fix | model | The planner loop (below). |
 | Verify | code | 9 checks (below). Up to 3 attempts, with the failed checks fed back to the planner. |
 | Publish | code | Branch `agent/fix-<run>`, commit, PR or issue body through the outbound sanitizer. |
+
+## Watch mode (`watch.py`)
+
+A loop that polls the watched repo's HEAD. On a new commit it clones the repo into
+`.greenlight/watch-runs/`, runs the suite in the sandbox, and if it is red, runs the full pipeline on the
+clone. A verified fix is fetched back into the watched repo **as a branch only**; the watched working
+tree and HEAD are never modified, and the clone is deleted.
+
+| Situation | What the watcher does |
+| --- | --- |
+| green commit | records it, clears any open reports, waits |
+| red, new failure | runs the pipeline once |
+| red, same failing tests as a failure already reported in this red streak | records `duplicate`, does not re-run (state survives restarts) |
+| more than `--max-runs` pipelines in the last hour (default 10) | records `budget`, does not run |
+| run ends `HALTED_SUSPECTED_INJECTION` or `HALTED` | **stops the watcher**: a human looks before it continues |
+| 3 errors in a row (Docker gone, git broken) | stops instead of looping; single errors back off exponentially |
+
+The watcher writes its own hash-chained log to `traces/watch/`, and each pipeline run it starts records
+the triggering commit and author in `run.started`.
 
 ## The planner loop
 

@@ -1,5 +1,5 @@
 # Greenlight: shortcuts for judges. Every target is a plain greenlight command.
-.PHONY: install doctor test demo serve chaos bench kill replay
+.PHONY: install doctor test demo watch serve chaos bench kill replay
 
 install:          ## install into the active Python environment
 	pip install -e ".[dev]"
@@ -8,11 +8,14 @@ install:          ## install into the active Python environment
 doctor:           ## check Docker, the sandbox image and every model key
 	greenlight doctor
 
-test:             ## 125 tests; 2 need Docker
+test:             ## 136 tests; 2 need Docker
 	pytest -q
 
 demo:             ## one unattended run: red build in, verified PR out
 	greenlight run S1
+
+watch:            ## leave it running on a fresh demo repo; break it with: greenlight break S6
+	greenlight watch --demo
 
 serve:            ## live monitor with the Kill button on http://127.0.0.1:8787
 	greenlight serve

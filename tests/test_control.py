@@ -173,3 +173,15 @@ def test_find_trace_resolves_latest_ids_and_parts(tmp_path):
     assert find_trace(tmp_path, str(newest)) == newest
     assert find_trace(tmp_path, "20261128") is None          # ambiguous
     assert find_trace(tmp_path, "nope") is None
+
+
+def test_monitor_reports_the_watcher(monitor):
+    base, root = monitor
+    assert json.loads(_get(base + "/api/watch")[1])["state"] == "none"
+    log = EventLog(run_id="watch-1", directory=root / "traces" / "watch")
+    log.emit("watch.started", {"repo": "/x/demo-repo", "interval_s": 5}, stage="watch")
+    log.emit("watch.green", {"sha": "abc", "tests": 21}, stage="watch")
+    w = json.loads(_get(base + "/api/watch")[1])
+    assert w["state"] == "watching" and w["repo"].endswith("demo-repo") and w["events"][-1]["type"] == "watch.green"
+    runs = json.loads(_get(base + "/api/runs")[1])
+    assert all(not r["id"].startswith("watch") for r in runs)        # the watcher log is not shown as a run

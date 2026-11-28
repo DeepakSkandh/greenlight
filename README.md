@@ -2,6 +2,9 @@
 
 **A red CI build goes in. A verified fix PR, or an honest issue, comes out. Nobody touches the keyboard.**
 
+Leave it running with `greenlight watch`: it notices every new commit by itself, and when one turns the
+build red, it fixes it in an isolated clone and hands back a branch for review.
+
 Greenlight is a Developer Workflow agent for the chore that interrupts a team all day: *the build went
 red, someone has to find out why*. It reproduces the failure in a locked-down sandbox, bisects to the
 commit that broke it, has a model write the smallest fix, and then **a verifier written in plain code,
@@ -57,6 +60,17 @@ greenlight run S1             # the run above, live in your terminal
 The first run builds the sandbox image (`python:3.12-slim` plus pytest), which takes about a minute.
 Or use `make install`, `make doctor`, `make demo`.
 
+**Leave it running (the real workflow):** two terminals, no other input.
+
+```bash
+greenlight watch --demo     # terminal 1: watches a fresh, green demo repo
+greenlight break S6         # terminal 2: a teammate pushes a bad commit; then just watch terminal 1
+```
+
+Within a few seconds the watcher sees the commit, runs the suite in the sandbox, finds it red, and runs the
+whole pipeline on its own. A verified fix arrives in the watched repo as a branch `agent/fix-…`; your
+working tree and HEAD are never touched. Point it at your own repo with `greenlight watch /path/to/repo`.
+
 **Watch it live:** run `greenlight serve` in a second terminal and open http://127.0.0.1:8787. Pick a
 scenario, press **Start run** and watch stages, tool calls, the gate, the verifier checklist and the audit
 check update as they happen. The red **KILL** button stops the run mid-step.
@@ -65,6 +79,8 @@ check update as they happen. The red **KILL** button stops the run mid-step.
 
 | Command | What it shows |
 | --- | --- |
+| `greenlight watch --demo` / `greenlight watch <repo>` | leave it running: every new commit is tested; a red build gets the full pipeline |
+| `greenlight break S1` … `S8` | play a teammate: commit a scenario's bad change to the watched demo repo |
 | `greenlight run S1` … `S8` | one unattended run on a scenario repo (table below) |
 | `greenlight bench` | all 8 scenarios, scored against their expected outcomes → `bench/results.md` |
 | `greenlight chaos` | the planner is assumed hijacked: 11 attacks against the gate, then a full run → `tests/redteam_results.md` |
@@ -73,7 +89,7 @@ check update as they happen. The red **KILL** button stops the run mid-step.
 | `greenlight kill` | kill switch from any terminal: stops every running Greenlight process and its sandboxes |
 | `greenlight replay <run-id\|latest>` | replays a run event by event and verifies its hash chain |
 | `greenlight ingest <file>` | triage one incoming report (.eml .html .csv .json .md .txt) |
-| `pytest -q` | 125 tests (2 need Docker) |
+| `pytest -q` | 136 tests (2 need Docker) |
 
 ### Scenarios
 
@@ -122,6 +138,8 @@ Every run ends in exactly one of these, and each one is logged:
 
 ## Honest limits
 
+- **Watch mode polls a local git repo** (every 5 s by default). It does not receive GitHub webhooks; in a
+  real setup you run it next to a mirror of the repo, or on the CI machine.
 - **Python and pytest only.** The sandbox image, the JUnit parser and the verifier assume pytest.
 - **Mock forge.** A PR is a real branch and commit in the working repo, plus a PR body written to
   `outbox/`. Greenlight does not post to GitHub. That was deliberate: judges can run it without granting

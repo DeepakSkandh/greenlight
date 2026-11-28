@@ -52,6 +52,18 @@ Every test run happens in a fresh Docker container: network disabled, read-only 
 non-root user, `cap_drop: ALL`, `no-new-privileges`, and memory, CPU, PID and time limits. Bisect runs in
 a separate git worktree, so the working repo is never checked out to an old commit mid-run.
 
+### Watch mode limits
+
+Running unattended adds its own risks: looping, piling up duplicate PRs, burning quotas, or acting on a
+repo someone is working in. All handled in `watch.py`:
+
+- **Isolation:** every check and fix runs in a fresh clone. The watched repo only ever gains a branch.
+- **No duplicates:** one report per failure per red streak, persisted across restarts.
+- **Budget:** at most 10 pipeline runs per rolling hour by default (`--max-runs`).
+- **Fail closed:** a suspected injection or a kill stops the watcher itself, and 3 errors in a row stop it too.
+
+Tests: `tests/test_watch.py`.
+
 ### Prompt-injection defences, in layers
 
 1. **Capability split.** The *reader* sees raw untrusted documents but has **no tools**: the worst a

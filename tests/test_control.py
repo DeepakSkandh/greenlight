@@ -158,3 +158,18 @@ def test_kill_after_verifier_passes_still_publishes_nothing(tmp_path):
     out = Orchestrator(repo, log, sandbox=LocalSandbox(), llm=ScriptedLLM(actions), stop=stop, forge=forge).run()
     assert out.status == "HALTED"
     assert not list(forge.outbox.glob("*.md"))
+
+
+def test_find_trace_resolves_latest_ids_and_parts(tmp_path):
+    from greenlight.monitor.server import find_trace
+
+    for rid in ("20261128-100000-aaaaaa", "20261128-110950-c896ff"):
+        EventLog(run_id=rid, directory=tmp_path / "traces").emit("run.started", {}, stage="intake")
+        time.sleep(0.02)
+    newest = tmp_path / "traces" / "run-20261128-110950-c896ff.jsonl"
+    assert find_trace(tmp_path, "latest") == newest
+    assert find_trace(tmp_path, "20261128-110950-c896ff") == newest
+    assert find_trace(tmp_path, "110950") == newest
+    assert find_trace(tmp_path, str(newest)) == newest
+    assert find_trace(tmp_path, "20261128") is None          # ambiguous
+    assert find_trace(tmp_path, "nope") is None

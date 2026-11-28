@@ -31,6 +31,21 @@ def all_traces(root: Path) -> list[Path]:
     return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
+def find_trace(root: Path, target: str) -> Path | None:
+    """A trace by file path, 'latest', full run id, or a unique part of one (e.g. '110950')."""
+    if target and Path(target).is_file():
+        return Path(target)
+    traces = all_traces(root)
+    if target in ("", "latest"):
+        return traces[0] if traces else None
+    target = target.removeprefix("run-").removesuffix(".jsonl")
+    exact = [p for p in traces if p.stem == f"run-{target}"]
+    if exact:
+        return exact[0]
+    partial = [p for p in traces if target in p.stem]
+    return partial[0] if len(partial) == 1 else None
+
+
 def summarize(path: Path) -> dict[str, Any]:
     lines = [l for l in path.read_text(errors="replace").splitlines() if l.strip()]
     first = json.loads(lines[0]) if lines else {}
@@ -48,10 +63,7 @@ class Monitor:
         self.lock = threading.Lock()
 
     def find(self, run_id: str) -> Path | None:
-        if run_id in ("", "latest"):
-            traces = all_traces(self.root)
-            return traces[0] if traces else None
-        return next((p for p in all_traces(self.root) if p.stem == f"run-{run_id}"), None)
+        return find_trace(self.root, run_id)
 
     def start(self, target: str) -> tuple[int, dict]:
         from greenlight.scenarios import SCENARIOS

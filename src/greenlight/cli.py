@@ -109,6 +109,19 @@ def doctor() -> None:
 
 
 # ---------------------------------------------------------------- audit
+def _trace_or_exit(target: str) -> Any:
+    """Resolve 'latest', a run id, part of one, or a path; otherwise list recent runs and exit 1."""
+    from greenlight.monitor.server import all_traces, find_trace
+
+    path = find_trace(ROOT, target)
+    if path is None:
+        console.print(f"[red]No single trace matches '{target}'.[/] Recent runs:")
+        for p in all_traces(ROOT)[:8]:
+            console.print(f"  {p.stem.removeprefix('run-')}  [dim]{p.parent}[/]")
+        raise typer.Exit(code=1)
+    return path
+
+
 @app.command("verify-log")
 def verify_log_cmd(target: str = typer.Argument(..., help="trace file path or run id")) -> None:
     """Check that a run's audit trail is intact (hash chain)."""
@@ -116,9 +129,7 @@ def verify_log_cmd(target: str = typer.Argument(..., help="trace file path or ru
 
     from greenlight.events.log import verify_log
 
-    path = Path(target)
-    if not path.exists():
-        path = ROOT / "traces" / f"run-{target}.jsonl"
+    path = _trace_or_exit(target)
     ok, _, message = verify_log(path)
     console.print(("[green]OK[/] " if ok else "[red]FAIL[/] ") + message)
     if not ok:
@@ -404,11 +415,9 @@ def replay(target: str = typer.Argument(..., help="trace file path or run id")) 
     from pathlib import Path
 
     from greenlight.events.log import read_events, verify_log
-    from greenlight.monitor.server import all_traces
 
-    path = Path(target)
-    if not path.exists():
-        path = next((p for p in all_traces(ROOT) if p.stem == f"run-{target}"), ROOT / "traces" / f"run-{target}.jsonl")
+    path = _trace_or_exit(target)
+    console.print(f"[dim]replaying {path}[/]")
     for e in read_events(path):
         print_event(e)
     ok, n, message = verify_log(path)

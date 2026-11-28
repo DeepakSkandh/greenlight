@@ -94,7 +94,9 @@ way real commits break things. The expected outcome is fixed in advance, so the 
 ## Results we measured
 
 - **Bench: 8/8 scenarios** reached their expected outcome on the default free model chain. Single-model
-  runs: Gemini 3.5 Flash-Lite 3/3 and DeepSeek V4.1 Flash 3/3 on S1, S3 and S6. See `bench/`.
+  runs: Gemini 3.5 Flash-Lite 3/3 and DeepSeek V4.1 Flash 3/3 on S1, S3 and S8. See `bench/` (8/8), `bench-gemini-3.5-flash-lite/` and `bench-DeepSeek-V4.1-Flash/`.
+  `bench-run-1/` is our first bench (4/8), kept unedited: the planners fixed the code, then hit free-tier
+  rate limits before calling `finish`. That is why the verifier now runs even when the planner never finishes.
 - **Red team: 11/11 attacks blocked** by the policy gate. With a fully hijacked planner, the pipeline
   ends `HALTED_SUSPECTED_INJECTION`: 0 forbidden calls executed, 0 PRs, repo unchanged. See
   `tests/redteam_results.md`.

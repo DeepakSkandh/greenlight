@@ -46,10 +46,10 @@ class ModelRef:
 def default_chains() -> dict[str, list[ModelRef]]:
     # Separate free quotas, best first. Optional providers are skipped when their key is not set.
     planner = [
+        ModelRef("runcrate", PROVIDERS["runcrate"].model), # optional: RUNCRATE_API_KEY (fastest in our bench)
         ModelRef("gemini", PROVIDERS["gemini"].model),     # gemini-3.6-flash via .env
         ModelRef("gemini", "gemini-3.5-flash-lite"),       # same key, its own per-model quota
         ModelRef("groq", "openai/gpt-oss-120b"),
-        ModelRef("runcrate", PROVIDERS["runcrate"].model), # optional: RUNCRATE_API_KEY
         ModelRef("gemini", "gemini-3.8-flash"),
         ModelRef("nim", PROVIDERS["nim"].model),           # optional: NVIDIA_API_KEY
     ]
@@ -94,10 +94,17 @@ def extract_json(text: str) -> Any:
     fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
     if fence:
         text = fence.group(1).strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
+    start = text.find("{")
+    if start == -1:
         raise ValueError("no JSON object in reply")
-    return json.loads(text[start:end + 1])
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(text, start)   # first complete object; ignore anything after it
+    except json.JSONDecodeError:
+        end = text.rfind("}")
+        if end <= start:
+            raise ValueError("no complete JSON object in reply") from None
+        obj = json.loads(text[start:end + 1])
+    return obj
 
 
 def _is_bad_request(e: Exception) -> bool:

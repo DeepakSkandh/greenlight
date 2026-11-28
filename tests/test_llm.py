@@ -169,3 +169,4 @@ def test_default_chain_has_independent_quotas():
     planner = [(r.provider, r.model) for r in default_chains()["planner"]]
     assert ("gemini", "gemini-3.5-flash-lite") in planner and ("groq", "openai/gpt-oss-120b") in planner
     assert planner.index(("gemini", "gemini-3.5-flash-lite")) < planner.index(("groq", "openai/gpt-oss-120b"))
+    assert planner[0][0] == "runcrate"          # used first only when RUNCRATE_API_KEY is set

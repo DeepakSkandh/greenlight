@@ -110,3 +110,7 @@ def test_extract_json_from_fenced_reply():
 def test_extract_json_rejects_prose():
     with pytest.raises(ValueError):
         extract_json("I think the bug is in paginate.py")
+
+
+def test_extract_json_takes_the_first_of_two_objects():
+    assert extract_json('{"tool": "read_file", "args": {}} {"tool": "finish"}') == {"tool": "read_file", "args": {}}

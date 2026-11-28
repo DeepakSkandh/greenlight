@@ -17,7 +17,7 @@ from greenlight.config import MODE, PROVIDERS, ROOT, Provider
 app = typer.Typer(help="Greenlight: a CI-fix agent you can leave running.", no_args_is_help=True)
 console = Console()
 
-OK, FAIL, SKIP = "[green]OK[/]", "[red]FAIL[/]", "[yellow]SKIP[/]"
+OK, FAIL, SKIP, WARN = "[green]OK[/]", "[red]FAIL[/]", "[yellow]SKIP[/]", "[yellow]WARN[/]"
 
 
 @app.command()
@@ -76,6 +76,8 @@ def _check_provider(p: Provider) -> tuple[str, str]:
             pass
         return FAIL, f"model '{p.model}' not found{hint}"
     except Exception as e:  # noqa: BLE001
+        if type(e).__name__ == "RateLimitError" or getattr(e, "status_code", None) == 429:
+            return WARN, f"{p.model}: key accepted, but rate-limited right now (free quota); the fallback chain covers it"
         return FAIL, f"{type(e).__name__}: {str(e)[:120]}"
     ms = (time.perf_counter() - t0) * 1000
     text = (resp.choices[0].message.content or "").strip()[:20]

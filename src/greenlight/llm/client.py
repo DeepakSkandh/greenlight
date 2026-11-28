@@ -25,10 +25,12 @@ T = TypeVar("T", bound=BaseModel)
 Emit = Callable[..., Any]
 
 STYLES: dict[str, dict[str, Any]] = {
-    "gemini": {"tools": False, "extra": {"reasoning_effort": "low"}, "timeout": 20},
-    "groq": {"tools": True, "extra": {}},
-    "nim": {"tools": False, "extra": {}},
+    # min_interval: seconds between calls to one provider, so free tiers are not hit in bursts
+    "gemini": {"tools": False, "extra": {"reasoning_effort": "low"}, "timeout": 20, "min_interval": 4.0},
+    "groq": {"tools": True, "extra": {}, "min_interval": 2.0},
+    "nim": {"tools": False, "extra": {}, "min_interval": 1.0},
 }
+MAX_RATE_WAIT_S = 30
 BREAKER_STRIKES = 2       # consecutive failures before a model is benched
 BREAKER_COOLDOWN = 5      # calls a benched model sits out
 
@@ -97,11 +99,32 @@ def _is_bad_request(e: Exception) -> bool:
     return type(e).__name__ == "BadRequestError" or getattr(e, "status_code", None) == 400
 
 
+def _is_rate_limit(e: Exception) -> bool:
+    return type(e).__name__ == "RateLimitError" or getattr(e, "status_code", None) == 429
+
+
+def _retry_after(e: Exception) -> float:
+    """Seconds the provider asked us to wait: Retry-After header, or the hint in the error text."""
+    resp = getattr(e, "response", None)
+    headers = getattr(resp, "headers", None) or {}
+    try:
+        value = headers.get("retry-after") if hasattr(headers, "get") else None
+        if value:
+            return min(float(value), MAX_RATE_WAIT_S)
+    except (TypeError, ValueError):
+        pass
+    m = re.search(r"(?:try again in|retryDelay\W+|retry in)\s*([\d.]+)\s*(ms|s)?", str(e), re.I)
+    if m:
+        secs = float(m.group(1)) / (1000 if (m.group(2) or "").lower() == "ms" else 1)
+        return min(max(secs, 1.0), MAX_RATE_WAIT_S)
+    return 10.0
+
+
 class LLM:
     def __init__(self, emit: Emit | None = None, timeout_s: float = 45, token_budget: int = 400_000,
                  should_stop: Callable[[], bool] | None = None,
                  chains: dict[str, list[ModelRef]] | None = None,
-                 rounds: int = 2, round_pause_s: float = 8) -> None:
+                 rounds: int = 2, round_pause_s: float = 8, pacing: float = 1.0) -> None:
         self.emit = emit or (lambda *a, **k: None)
         self.timeout_s = timeout_s
         self.token_budget = token_budget
@@ -113,6 +136,8 @@ class LLM:
         self._no_extra: set[str] = set()       # providers that rejected their optional settings
         self._strikes: dict[ModelRef, int] = {}
         self._cooldown: dict[ModelRef, int] = {}
+        self._last_call: dict[str, float] = {}
+        self.pacing = pacing                    # 0 disables spacing (tests)
 
     # ---------- plumbing ----------
     def _client(self, provider: str) -> Any | None:
@@ -131,7 +156,7 @@ class LLM:
         kw: dict[str, Any] = {} if provider in self._no_extra else dict(style.get("extra", {}))
         if style.get("tools"):
             if functions:
-                kw["tools"], kw["tool_choice"] = functions, "required"
+                kw["tools"], kw["tool_choice"] = functions, "auto"     # "required" makes gpt-oss 400 on final answers
             else:
                 kw["tools"] = [{"type": "function", "function": {
                     "name": "respond", "description": "Return your reply as the arguments of this function.",
@@ -150,6 +175,13 @@ class LLM:
         while time.monotonic() < end:
             self._check()
             time.sleep(min(0.25, max(0.0, end - time.monotonic())))
+
+    def _space(self, provider: str) -> None:
+        gap = STYLES.get(provider, {}).get("min_interval", 0) * self.pacing
+        wait = self._last_call.get(provider, 0.0) + gap - time.monotonic()
+        if wait > 0:
+            self._pause(wait)
+        self._last_call[provider] = time.monotonic()
 
     def _record(self, ref: ModelRef, ok: bool) -> None:
         if ok:
@@ -192,9 +224,10 @@ class LLM:
     def _try_model(self, client: Any, ref: ModelRef, role: str, msgs: list[dict], schema: type[T],
                    functions: list[dict] | None) -> LLMResult[T] | str:
         """Returns an LLMResult on success, or a short reason string on failure."""
-        repaired = dropped_extra = False
+        repaired = dropped_extra = waited = False
         while True:
             self._check()
+            self._space(ref.provider)
             kw = self._kwargs(ref.provider, schema, functions)
             t0 = time.perf_counter()
             try:
@@ -204,6 +237,12 @@ class LLM:
             except Exception as e:  # noqa: BLE001 - timeouts, 429, 5xx, 400
                 self.emit("llm.error", {"role": role, "model": ref.model,
                                         "error": f"{type(e).__name__}: {str(e)[:200]}"})
+                if _is_rate_limit(e) and not waited:
+                    wait = _retry_after(e) * (self.pacing or 0)
+                    waited = True
+                    self.emit("llm.rate_limited", {"model": ref.model, "wait_s": round(wait, 1)})
+                    self._pause(wait)
+                    continue
                 extra = STYLES.get(ref.provider, {}).get("extra")
                 if _is_bad_request(e) and extra and ref.provider not in self._no_extra and not dropped_extra:
                     self._no_extra.add(ref.provider)
@@ -226,8 +265,9 @@ class LLM:
                 if repaired:
                     return f"{ref.model}: invalid reply"
                 repaired = True
-                msgs = msgs + [{"role": "user", "content": f"Your last reply was invalid ({str(e)[:300]}). "
-                                                           "Reply again in the required format."}]
+                hint = ("Call exactly one of the functions. If the tests pass, call finish."
+                        if functions else "Reply again in the required format.")
+                msgs = msgs + [{"role": "user", "content": f"Your last reply was invalid ({str(e)[:200]}). {hint}"}]
 
     @staticmethod
     def _parse(resp: Any, functions: list[dict] | None) -> tuple[Any, str, str]:

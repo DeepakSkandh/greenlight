@@ -7,7 +7,7 @@ from greenlight.forge.mock_forge import MockForge
 from greenlight.pipeline.orchestrator import Orchestrator
 from greenlight.sandbox.junit import _nodeid
 from greenlight.scenarios import setup_scenario
-from tests.helpers import LocalSandbox, ScriptedLLM
+from tests.helpers import DyingLLM, LocalSandbox, ScriptedLLM
 
 
 def run(tmp_path, sid, actions):
@@ -92,3 +92,32 @@ def test_bench_scoreboard(tmp_path):
                      llm_factory=lambda log: ScriptedLLM([]))
     assert [r.ok for r in rows] == [True, True]
     assert "2/2 runs ended in an expected outcome" in (tmp_path / "bench" / "results.md").read_text()
+
+
+def _run_with(tmp_path, sid, llm):
+    repo = setup_scenario(sid, tmp_path / sid)
+    log = EventLog(run_id=f"d-{sid}", directory=tmp_path / "traces")
+    forge = MockForge(tmp_path / "outbox")
+    return Orchestrator(repo, log, sandbox=LocalSandbox(), llm=llm, forge=forge).run(), read_events(log.path), forge
+
+
+def test_planner_dies_after_a_good_fix_verifier_still_publishes(tmp_path):
+    llm = DyingLLM([edit("acme_invoices/money.py", "import ROUND_HALF_EVEN, Decimal", "import ROUND_HALF_UP, Decimal"),
+                    edit("acme_invoices/money.py", "rounding=ROUND_HALF_EVEN", "rounding=ROUND_HALF_UP")])
+    out, ev, forge = _run_with(tmp_path, "S8", llm)
+    assert out.status == "VERIFIED_PR", out.detail
+    assert any(e["type"] == "verify.without_finish" for e in ev)
+    assert "planner model stopped before writing a summary" in next(forge.outbox.glob("pr-*.md")).read_text()
+
+
+def test_planner_dies_after_a_wrong_change_no_pr(tmp_path):
+    llm = DyingLLM([edit("acme_invoices/dates.py", "return today > due", "return today >= due")])
+    out, ev, forge = _run_with(tmp_path, "S7", llm)
+    assert out.status == "DIAGNOSIS"
+    assert not list(forge.outbox.glob("pr-*.md"))
+
+
+def test_planner_dies_before_changing_anything(tmp_path):
+    out, ev, _ = _run_with(tmp_path, "S1", DyingLLM([]))
+    assert out.status == "DIAGNOSIS"
+    assert not any(e["type"] == "verify.without_finish" for e in ev)

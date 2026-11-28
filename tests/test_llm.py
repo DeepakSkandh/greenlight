@@ -51,7 +51,7 @@ class FakeClient:
 
 
 def make_llm(clients, **kw):
-    llm = LLM(chains={"planner": [ModelRef("gemini", "g"), ModelRef("groq", "q")]}, round_pause_s=0, **kw)
+    llm = LLM(chains={"planner": [ModelRef("gemini", "g"), ModelRef("groq", "q")]}, round_pause_s=0, pacing=0, **kw)
     llm._client = lambda provider: clients.get(provider)
     return llm
 
@@ -67,7 +67,7 @@ def test_groq_native_function_call_becomes_an_action():
     a = res.value
     assert res.model == "q" and a.tool == "read_file" and a.thought == "look at the code"
     assert a.args == {"path": "acme_invoices/paginate.py", "start": 1, "end": 20}
-    assert groq.seen[0]["tool_choice"] == "required" and len(groq.seen[0]["tools"]) == len(PLANNER_FUNCTIONS)
+    assert groq.seen[0]["tool_choice"] == "auto" and len(groq.seen[0]["tools"]) == len(PLANNER_FUNCTIONS)
     assert gem.seen[0]["reasoning_effort"] == "low" and "tools" not in gem.seen[0]
 
 
@@ -130,3 +130,24 @@ def test_kill_switch_cancels_during_pause():
     llm.emit = lambda t, p=None: flag.update(stop=True) if t == "llm.retry_round" else None
     with pytest.raises(LLMCancelled):
         llm.call("planner", [], Reply)
+
+
+class RateLimitError(Exception):
+    status_code = 429
+
+
+def test_rate_limit_waits_and_retries_the_same_model():
+    events = []
+    gem = FakeClient([RateLimitError("Rate limit reached. Please try again in 1.5s"), text_resp(OK)])
+    llm = make_llm({"gemini": gem}, emit=lambda t, p=None: events.append((t, p)))
+    res = llm.call("planner", [], Reply)
+    assert res.model == "g" and len(gem.seen) == 2
+    assert ("llm.rate_limited", {"model": "g", "wait_s": 0.0}) in events     # pacing=0 in tests
+
+
+def test_retry_after_parsing():
+    from greenlight.llm.client import _retry_after
+    assert _retry_after(Exception("Please try again in 7.5s")) == 7.5
+    assert _retry_after(Exception('"retryDelay": "12s"')) == 12.0
+    assert _retry_after(Exception("try again in 250ms")) == 1.0
+    assert _retry_after(Exception("slow down")) == 10.0

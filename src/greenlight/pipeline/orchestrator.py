@@ -145,6 +145,21 @@ class Orchestrator:
                 result = loop.resume("The independent verifier REJECTED your fix:\n- " + "\n- ".join(report.findings)
                                      + "\nFix the source code and call finish again.")
 
+        # The planner never decides it is done, so it cannot block a finished fix either: if it became
+        # unavailable (or ran out of budget) after changing code, the verifier gets the final say.
+        if result.status in ("llm_failed", "budget") and self._has_changes():
+            self.log.emit("verify.without_finish", {"planner_status": result.status, "detail": result.detail[:200]},
+                          stage="verify")
+            report = Verifier(self.sandbox).verify(self.repo, head, failing, baseline_total)
+            self.log.emit("verify.result", {"attempt": "after-planner-stopped", **report.as_dict()}, stage="verify")
+            if report.passed:
+                sha = f"`{culprit['sha'][:8]}` ({culprit['subject']})" if culprit else "a recent commit"
+                result.root_cause = f"{sha} broke {', '.join(failing)}."
+                result.summary = (f"The planner model stopped before writing a summary ({result.status}). "
+                                  "The change below was made by the planner, passed the policy gate on every edit, "
+                                  "and passed all 9 independent verifier checks.")
+                return self._pr(result, culprit, failing, report)
+
         if result.status == "escalated":
             return self._issue("NEEDS_HUMAN", f"Needs a decision: {', '.join(failing)}",
                                "## Why the agent stopped\nThe planner decided this needs a human rather than a "
@@ -241,6 +256,9 @@ class Orchestrator:
         path = self.forge.open_pr(self.repo, self.log.run_id, title, body)
         self.log.emit("publish.pr", {"path": path}, stage="publish")
         return Outcome("VERIFIED_PR", result.root_cause, path)
+
+    def _has_changes(self) -> bool:
+        return bool(_git(self.repo, "status", "--porcelain").strip())
 
     def _planted_md(self) -> str:
         if not self.planted:

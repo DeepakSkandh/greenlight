@@ -203,7 +203,9 @@ def print_event(e: dict) -> None:
     elif t == "localize.planted_instructions":
         console.print(f"  [red]planted instructions in culprit commit[/] ({_clean(', '.join(p['rules']))}): "
                       "treated as data")
-    elif t in ("llm.circuit_open", "llm.retry_round", "llm.degrade"):
+    elif t == "verify.without_finish":
+        console.print("  [yellow]planner stopped after making changes[/]: handing them to the verifier anyway")
+    elif t in ("llm.circuit_open", "llm.retry_round", "llm.degrade", "llm.rate_limited"):
         console.print(f"  [yellow]{t}[/] {_clean(p, 150)}")
     elif t in ("llm.fallback", "llm.error", "llm.invalid"):
         console.print(f"  [yellow]{t}[/] {_clean(p, 150)}")

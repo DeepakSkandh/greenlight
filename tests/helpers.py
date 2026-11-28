@@ -64,3 +64,15 @@ class ScriptedLLM:
 
     def call(self, role, messages, schema, functions=None):
         return LLMResult(schema.model_validate(next(self.actions)), "scripted", 0, 0, 0.0, 0)
+
+
+class DyingLLM(ScriptedLLM):
+    """Replays actions, then every model is 'down' (like a free tier hitting its limits)."""
+
+    def call(self, role, messages, schema, functions=None):
+        from greenlight.llm.client import LLMError
+
+        try:
+            return super().call(role, messages, schema, functions)
+        except StopIteration:
+            raise LLMError("all models failed for planner: RateLimitError") from None

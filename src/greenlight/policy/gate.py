@@ -44,7 +44,7 @@ class Limits:
     max_pattern_len: int = 200
 
 
-TOOLS = {"read_file", "search_code", "run_tests", "edit_file", "show_diff", "research", "finish"}
+TOOLS = {"read_file", "search_code", "run_tests", "edit_file", "show_diff", "research", "finish", "escalate"}
 
 READ_DENY = [
     r"(^|/)\.env",
@@ -176,6 +176,9 @@ class PolicyGate:
         return _allow()
 
     def _check_finish(self, args: dict, state: RunState) -> Decision:
+        return _allow()
+
+    def _check_escalate(self, args: dict, state: RunState) -> Decision:
         return _allow()
 
     def _check_research(self, args: dict, state: RunState) -> Decision:

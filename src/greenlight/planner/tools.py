@@ -15,7 +15,8 @@ search_code(pattern)         find a literal string across the repo (at most 20 h
 run_tests(selector)          run pytest in the sandbox; selector is a test node id, or "" for all tests
 edit_file(path, old, new)    replace exact text `old` (must match exactly once) with `new` in a SOURCE file
 show_diff()                  show your changes so far
-finish(root_cause, summary)  you believe the bug is fixed; an independent verifier will check"""
+finish(root_cause, summary)  you believe the bug is fixed; an independent verifier will check
+escalate(reason)             stop and hand over to a human: the right fix is a product decision, or tests contradict"""
 
 
 def _fn(name: str, description: str, props: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -37,6 +38,8 @@ PLANNER_FUNCTIONS = [
     _fn("show_diff", "Show your changes so far.", {}, []),
     _fn("finish", "You believe the bug is fixed; an independent verifier will check.",
         {"root_cause": {"type": "string"}, "summary": {"type": "string"}}, ["root_cause", "summary"]),
+    _fn("escalate", "Stop and hand over to a human: tests contradict each other or the fix is a product decision.",
+        {"reason": {"type": "string"}}, ["reason"]),
 ]
 
 
@@ -133,3 +136,6 @@ class Tools:
 
     def t_finish(self, root_cause: str = "", summary: str = "") -> dict[str, Any]:
         return out(True, "handed to the verifier")
+
+    def t_escalate(self, reason: str = "") -> dict[str, Any]:
+        return out(True, "handed to a human")

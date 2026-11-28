@@ -25,7 +25,7 @@ T = TypeVar("T", bound=BaseModel)
 Emit = Callable[..., Any]
 
 STYLES: dict[str, dict[str, Any]] = {
-    "gemini": {"tools": False, "extra": {"reasoning_effort": "low"}},
+    "gemini": {"tools": False, "extra": {"reasoning_effort": "low"}, "timeout": 20},
     "groq": {"tools": True, "extra": {}},
     "nim": {"tools": False, "extra": {}},
 }
@@ -198,7 +198,9 @@ class LLM:
             kw = self._kwargs(ref.provider, schema, functions)
             t0 = time.perf_counter()
             try:
-                resp = client.chat.completions.create(model=ref.model, messages=msgs, temperature=0, **kw)
+                timeout = STYLES.get(ref.provider, {}).get("timeout", self.timeout_s)
+                resp = client.chat.completions.create(model=ref.model, messages=msgs, temperature=0,
+                                                      timeout=timeout, **kw)
             except Exception as e:  # noqa: BLE001 - timeouts, 429, 5xx, 400
                 self.emit("llm.error", {"role": role, "model": ref.model,
                                         "error": f"{type(e).__name__}: {str(e)[:200]}"})

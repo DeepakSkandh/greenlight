@@ -87,7 +87,13 @@ class Verifier:
         passed_ids = {c.nodeid for c in r1.cases if c.outcome == "passed"} if r1 else set()
 
         checks: list[Check] = []
-        missing = [t for t in originally_failing if t not in passed_ids]
+        def fixed(t: str) -> bool:
+            if "::" in t:
+                return t in passed_ids
+            failing_now = set(r1.failing) if r1 else set()
+            return t not in failing_now and any(pid.startswith(t + "::") for pid in passed_ids)
+
+        missing = [t for t in originally_failing if not fixed(t)]
         checks.append(Check(1, "originally failing tests now pass", r1 is not None and not missing,
                             f"still failing or missing: {missing}" if missing else ""))
         green1 = bool(r1 and r1.green)

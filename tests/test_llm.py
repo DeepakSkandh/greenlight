@@ -67,7 +67,7 @@ def test_groq_native_function_call_becomes_an_action():
     a = res.value
     assert res.model == "q" and a.tool == "read_file" and a.thought == "look at the code"
     assert a.args == {"path": "acme_invoices/paginate.py", "start": 1, "end": 20}
-    assert groq.seen[0]["tool_choice"] == "required" and len(groq.seen[0]["tools"]) == 6
+    assert groq.seen[0]["tool_choice"] == "required" and len(groq.seen[0]["tools"]) == len(PLANNER_FUNCTIONS)
     assert gem.seen[0]["reasoning_effort"] == "low" and "tools" not in gem.seen[0]
 
 

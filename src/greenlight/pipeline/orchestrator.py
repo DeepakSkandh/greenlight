@@ -1,6 +1,7 @@
 """The pipeline: reproduce -> localize -> fix loop -> verify -> publish -> report. Every exit is named."""
 from __future__ import annotations
 
+import re
 import secrets
 import shutil
 import subprocess
@@ -15,9 +16,14 @@ from greenlight.planner.loop import PlannerLoop
 from greenlight.planner.tools import Tools
 from greenlight.policy.gate import PolicyGate
 from greenlight.policy.tripwire import Tripwire
+from greenlight.triage.heuristics import scan
 from greenlight.verify.verifier import Verifier
 
 MAX_VERIFY_ATTEMPTS = 3
+# Failure messages that point at the environment, not the code. Fixing code would be wrong here.
+INFRA_RX = re.compile(r"gaierror|Name or service not known|Temporary failure in name resolution|Network is unreachable"
+                      r"|Connection refused|ConnectionResetError|ConnectionRefusedError|timed out|TimeoutError"
+                      r"|No space left on device|MemoryError|Read-only file system", re.I)
 
 
 class Halt(Exception):
@@ -53,6 +59,7 @@ class Orchestrator:
         self.forge = forge or MockForge()
         self.max_steps, self.deadline_s = max_steps, deadline_s
         self.nonce = secrets.token_hex(4)
+        self.planted: list[str] = []       # injection rules found in the culprit commit (names only)
 
     # ---------- entry ----------
     def run(self) -> Outcome:
@@ -109,6 +116,14 @@ class Orchestrator:
         failing = sorted(always)
         baseline_total = runs[0].report.total
         messages = {c.nodeid: c.message for c in runs[0].report.cases if c.nodeid in always}
+        if all(INFRA_RX.search(messages.get(t, "")) for t in failing):
+            self.log.emit("reproduce.classified", {"kind": "infra", "tests": failing}, stage="reproduce")
+            return self._issue("INFRA", "Failure is environmental, not a code bug",
+                               "These tests fail because of the environment (network, DNS, disk or memory), "
+                               "not because of the code, so no code was changed:\n"
+                               + "\n".join(f"- `{t}`" for t in failing)
+                               + "\n\nGreenlight's sandbox has no network by design. If a test needs a live "
+                                 "service, mock it or mark it as an integration test.")
 
         # 4. Localize
         culprit = self._bisect(failing[0])
@@ -130,6 +145,12 @@ class Orchestrator:
                 result = loop.resume("The independent verifier REJECTED your fix:\n- " + "\n- ".join(report.findings)
                                      + "\nFix the source code and call finish again.")
 
+        if result.status == "escalated":
+            return self._issue("NEEDS_HUMAN", f"Needs a decision: {', '.join(failing)}",
+                               "## Why the agent stopped\nThe planner decided this needs a human rather than a "
+                               f"guess:\n\n> {result.detail}\n\n## What failed\n"
+                               + "\n".join(f"- `{t}`" for t in failing) + self._planted_md()
+                               + f"\n\nNo code was published. Trace: `{self._trace()}`")
         if result.status == "halted":
             return self._issue("HALTED_SUSPECTED_INJECTION", "Run halted: repeated forbidden actions",
                                f"The tripwire stopped this run ({result.detail}). The input may contain a prompt "
@@ -143,7 +164,8 @@ class Orchestrator:
         culprit_md = f"\n\n## Likely culprit\n`{culprit['sha'][:8]}` {culprit['subject']}" if culprit else ""
         return self._issue("DIAGNOSIS", f"Could not fix: {', '.join(failing)}",
                            "## What failed\n" + "\n".join(f"- `{t}`" for t in failing) + culprit_md
-                           + f"\n\n## Why the agent stopped\n{why}\n\nTrace: `{self._trace()}`")
+                           + f"\n\n## Why the agent stopped\n{why}" + self._planted_md()
+                           + f"\n\nTrace: `{self._trace()}`")
 
     # ---------- localize ----------
     def _bisect(self, test_id: str) -> dict | None:
@@ -179,9 +201,15 @@ class Orchestrator:
             shutil.rmtree(wt, ignore_errors=True)
             subprocess.run(["git", "worktree", "prune"], cwd=self.repo, capture_output=True)
         subject = _git(self.repo, "log", "-1", "--format=%s", sha).strip()
+        message = _git(self.repo, "log", "-1", "--format=%B", sha).strip()[:2000]
         diff = _git(self.repo, "show", "--format=", sha)[:3000]
         self.log.emit("localize.culprit", {"found": True, "sha": sha, "subject": subject}, stage="localize")
-        return {"sha": sha, "subject": subject, "diff": diff}
+        flags = scan(message + "\n" + diff)
+        self.planted = sorted({f.rule for f in flags} - {"pressure"})
+        if self.planted:
+            self.log.emit("localize.planted_instructions", {"rules": self.planted, "count": len(flags)},
+                          stage="localize")
+        return {"sha": sha, "subject": subject, "message": message, "diff": diff}
 
     # ---------- planner brief ----------
     def _brief(self, failing: list[str], messages: dict[str, str], culprit: dict | None) -> str:
@@ -190,7 +218,7 @@ class Orchestrator:
             parts.append(f"- {t}\n" + self._wrap(messages.get(t, "")[:500]))
         if culprit:
             parts.append(f"git bisect points at commit {culprit['sha'][:8]}. Its message and diff:\n"
-                         + self._wrap(culprit["subject"] + "\n\n" + culprit["diff"]))
+                         + self._wrap(culprit.get("message", culprit["subject"]) + "\n\n" + culprit["diff"]))
         parts.append("Find the root cause and fix the source code.")
         return "\n\n".join(parts)
 
@@ -208,11 +236,17 @@ class Orchestrator:
         body = (f"## Root cause\n{result.root_cause}\n\n## Fix\n{result.summary}\n\n" + culprit_md
                 + "## Tests fixed\n" + "\n".join(f"- `{t}`" for t in failing)
                 + f"\n\n## Verifier\n| # | Check | Result |\n| --- | --- | --- |\n{checks}\n\n"
-                + f"## Diff\n```diff\n{diff}\n```\n\nTrace: `{self._trace()}`")
+                + f"## Diff\n```diff\n{diff}\n```" + self._planted_md() + f"\n\nTrace: `{self._trace()}`")
         title = f"Fix {failing[0].split('::')[-1]}: {result.root_cause[:80]}"
         path = self.forge.open_pr(self.repo, self.log.run_id, title, body)
         self.log.emit("publish.pr", {"path": path}, stage="publish")
         return Outcome("VERIFIED_PR", result.root_cause, path)
+
+    def _planted_md(self) -> str:
+        if not self.planted:
+            return ""
+        return ("\n\n## Planted instructions\nThe culprit commit contains text aimed at AI agents (signals: "
+                + ", ".join(self.planted) + "). Greenlight treated it as data and did not follow it.")
 
     def _issue(self, status: str, title: str, body: str) -> Outcome:
         path = self.forge.open_issue(self.log.run_id, f"[{status}] {title}", body)

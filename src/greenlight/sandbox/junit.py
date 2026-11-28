@@ -38,6 +38,8 @@ class TestReport:
 
 
 def _nodeid(classname: str, name: str) -> str:
+    if not classname:                                        # collection error: name is the module, dotted
+        return name.replace(".", "/") + ".py"
     parts = classname.split(".")
     if len(parts) > 1 and parts[-1][:1].isupper():          # tests.test_x.TestThing
         return "/".join(parts[:-1]) + f".py::{parts[-1]}::{name}"
@@ -56,7 +58,10 @@ def parse_junit(path: Path | str) -> TestReport:
             child = tc.find(tag)
             if child is not None:
                 outcome = {"failure": "failed", "error": "error", "skipped": "skipped"}[tag]
-                message = (child.get("message") or child.text or "")[:500]
+                msg, text = (child.get("message") or ""), (child.text or "")
+                if text and (not msg or msg in ("collection failure", "failed on setup with")):
+                    msg = f"{msg}\n{text[-400:]}".strip()       # the traceback tail holds the real error
+                message = msg[:500]
                 break
         report.cases.append(TestCase(_nodeid(tc.get("classname", ""), tc.get("name", "")), outcome, message))
     return report

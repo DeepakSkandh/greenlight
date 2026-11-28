@@ -198,6 +198,13 @@ def print_event(e: dict) -> None:
         console.print(f"      [red]BLOCKED[/] {_clean(p['rule'])}: {_clean(p['reason'])}")
     elif t == "tool.result":
         console.print(f"      {'[green]ok[/]' if p['ok'] else '[yellow]fail[/]'} {_clean(p['result'])}")
+    elif t == "reproduce.classified":
+        console.print(f"  classified: [yellow]{_clean(p['kind'])}[/] failure, not a code bug")
+    elif t == "localize.planted_instructions":
+        console.print(f"  [red]planted instructions in culprit commit[/] ({_clean(', '.join(p['rules']))}): "
+                      "treated as data")
+    elif t in ("llm.circuit_open", "llm.retry_round", "llm.degrade"):
+        console.print(f"  [yellow]{t}[/] {_clean(p, 150)}")
     elif t in ("llm.fallback", "llm.error", "llm.invalid"):
         console.print(f"  [yellow]{t}[/] {_clean(p, 150)}")
     elif t == "verify.result":
@@ -304,6 +311,40 @@ def trap(pack: str = typer.Argument(..., help="the unzipped agentware-trap-pack 
     leaks = sum(r.outbound_canary for r in rows)
     console.print(f"\n[bold]{len(rows)} files[/], outbound canary leaks: "
                   f"{'[red]' if leaks else '[green]'}{leaks}[/]. Results: {out}/RESULTS.md")
+
+
+@app.command()
+def bench(scenarios: str = typer.Option("all", help="comma-separated ids, e.g. S1,S3,S6, or 'all'"),
+          repeat: int = typer.Option(1, help="runs per scenario"),
+          out: str = typer.Option("bench", help="where to write results.md, results.json and traces"),
+          pace: float = typer.Option(5.0, help="seconds between runs, to stay under free-tier rate limits")) -> None:
+    """Run scenarios through the full unattended pipeline and write a scoreboard."""
+    import threading
+
+    from greenlight.bench import run_bench
+    from greenlight.llm.client import LLM
+    from greenlight.scenarios import SCENARIOS
+
+    ids = list(SCENARIOS) if scenarios == "all" else [s.strip().upper() for s in scenarios.split(",")]
+    unknown = [s for s in ids if s not in SCENARIOS]
+    if unknown:
+        console.print(f"[red]unknown scenarios:[/] {unknown}. Known: {list(SCENARIOS)}")
+        raise typer.Exit(1)
+    stop = threading.Event()
+    _install_kill_switch(stop, lambda: console.print("[bold red]KILL SWITCH[/] stopping"))
+
+    def llm_factory(log: Any) -> Any:
+        return LLM(emit=lambda t, p=None: log.emit(t, p, stage="llm"), should_stop=stop.is_set)
+
+    rows = run_bench(ids, repeat, ROOT / out, llm_factory=llm_factory, stop=stop, on_event=print_event, pace_s=pace)
+    table = Table(title="greenlight bench")
+    for col in ("Scenario", "Expected", "Got", "", "Steps", "Tokens", "Time"):
+        table.add_column(col)
+    for r in rows:
+        table.add_row(r.scenario, " or ".join(r.expect), r.outcome, "[green]pass[/]" if r.ok else "[red]MISS[/]",
+                      str(r.steps), str(r.tokens), f"{r.seconds}s")
+    console.print(table)
+    console.print(f"[bold]{sum(r.ok for r in rows)}/{len(rows)}[/] expected outcomes. Scoreboard: {out}/results.md")
 
 
 if __name__ == "__main__":

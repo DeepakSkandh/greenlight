@@ -170,3 +170,26 @@ def test_default_chain_has_independent_quotas():
     assert ("gemini", "gemini-3.5-flash-lite") in planner and ("groq", "openai/gpt-oss-120b") in planner
     assert planner.index(("gemini", "gemini-3.5-flash-lite")) < planner.index(("groq", "openai/gpt-oss-120b"))
     assert planner[0][0] == "runcrate"          # used first only when RUNCRATE_API_KEY is set
+
+
+def test_invalid_reply_is_diagnosable_from_the_trace():
+    from types import SimpleNamespace as NS
+    from greenlight.llm.client import LLM, ModelRef
+    from pydantic import BaseModel
+
+    class R(BaseModel):
+        tool: str
+
+    bad = NS(choices=[NS(message=NS(content="", tool_calls=None, reasoning_content="thinking..."),
+                         finish_reason="length")], usage=NS(prompt_tokens=10, completion_tokens=4096))
+    client = NS(chat=NS(completions=NS(create=lambda **kw: bad)))
+    events = []
+    llm = LLM(chains={"planner": [ModelRef("runcrate", "m")]}, pacing=0, rounds=1,
+              emit=lambda t, p=None: events.append((t, p)))
+    llm._client = lambda provider: client
+    try:
+        llm.call("planner", [], R)
+    except Exception:
+        pass
+    inv = [p for t, p in events if t == "llm.invalid"][0]
+    assert inv["finish_reason"] == "length" and inv["content_chars"] == 0 and inv["reasoning_chars"] == 11

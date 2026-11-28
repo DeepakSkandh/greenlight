@@ -113,6 +113,16 @@ def _is_bad_request(e: Exception) -> bool:
     return type(e).__name__ == "BadRequestError" or getattr(e, "status_code", None) == 400
 
 
+def _reply_info(resp: Any) -> dict[str, Any]:
+    """What the model actually sent back, so an invalid reply can be diagnosed from the trace alone."""
+    choice = resp.choices[0] if getattr(resp, "choices", None) else None
+    msg = getattr(choice, "message", None)
+    content = (getattr(msg, "content", None) or "") if msg else ""
+    reasoning = (getattr(msg, "reasoning_content", None) or getattr(msg, "reasoning", None) or "") if msg else ""
+    return {"finish_reason": getattr(choice, "finish_reason", None), "content_chars": len(content),
+            "reasoning_chars": len(str(reasoning)), "excerpt": content[:300]}
+
+
 def _is_rate_limit(e: Exception) -> bool:
     return type(e).__name__ == "RateLimitError" or getattr(e, "status_code", None) == 429
 
@@ -296,7 +306,8 @@ class LLM:
                                        "latency_s": round(dt, 2), "via": via, "reply": text[:1500]})
                 return LLMResult(schema.model_validate(value), ref.model, tin, tout, dt, 0)
             except (ValueError, ValidationError) as e:
-                self.emit("llm.invalid", {"role": role, "model": ref.model, "error": str(e)[:300]})
+                self.emit("llm.invalid", {"role": role, "model": ref.model, "error": str(e)[:300],
+                                          "tokens_out": tout, **_reply_info(resp)})
                 if repaired:
                     return f"{ref.model}: invalid reply"
                 repaired = True

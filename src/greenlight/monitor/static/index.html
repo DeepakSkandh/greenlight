@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Greenlight · live monitor</title>
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #11161d; --panel2: #161c25; --line: #243041; --text: #e6edf3; --muted: #8b98a8;
+    --green: #3fb950; --green-bg: rgba(63,185,80,.12); --red: #f85149; --red-bg: rgba(248,81,73,.12);
+    --amber: #d29922; --amber-bg: rgba(210,153,34,.12); --blue: #58a6ff; --blue-bg: rgba(88,166,255,.12);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 16px; letter-spacing: .2px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+  .brand small { color: var(--muted); font-weight: 400; }
+  .run-id { font-family: var(--mono); color: var(--muted); font-size: 12px; }
+  .pill { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); }
+  .pill.running { color: var(--blue); background: var(--blue-bg); border-color: transparent; }
+  .pill.good { color: var(--green); background: var(--green-bg); border-color: transparent; }
+  .pill.warn { color: var(--amber); background: var(--amber-bg); border-color: transparent; }
+  .pill.bad { color: var(--red); background: var(--red-bg); border-color: transparent; }
+  .spacer { flex: 1; }
+  .elapsed { font-family: var(--mono); color: var(--muted); min-width: 64px; text-align: right; }
+  select, button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  #kill { background: var(--red); border-color: var(--red); color: #fff; font-weight: 700; letter-spacing: .5px; padding: 8px 18px; }
+  #kill:hover { filter: brightness(1.1); }
+  #kill:active { transform: translateY(1px); }
+  .stages { display: flex; gap: 6px; padding: 12px 20px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .stage { flex: 1; min-width: 92px; text-align: center; padding: 7px 6px; border-radius: 8px; background: var(--panel); color: var(--muted); border: 1px solid var(--line); font-size: 12px; font-weight: 600; }
+  .stage.done { color: var(--green); border-color: rgba(63,185,80,.35); }
+  .stage.now { color: #fff; background: var(--blue-bg); border-color: var(--blue); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; padding: 16px 20px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  .card h2 { margin: 0; padding: 10px 14px; font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  #timeline { height: calc(100vh - 190px); overflow-y: auto; font-family: var(--mono); font-size: 12.5px; }
+  .row { display: grid; grid-template-columns: 62px 74px minmax(0, 1fr); gap: 10px; padding: 5px 14px; border-bottom: 1px solid rgba(36,48,65,.5); }
+  .row .t { color: var(--muted); }
+  .row .s { color: var(--muted); text-transform: uppercase; font-size: 11px; padding-top: 1px; }
+  .row .m { white-space: pre-wrap; word-break: break-word; }
+  .row .sub { display: block; color: var(--muted); }
+  .row.good .m { color: var(--green); }
+  .row.bad { background: var(--red-bg); }
+  .row.bad .m { color: #ffb4ae; }
+  .row.warn .m { color: var(--amber); }
+  .row.quiet .m { color: var(--muted); }
+  .row.big .m { font-weight: 700; font-size: 13.5px; }
+  .chip { display: inline-block; padding: 0 6px; margin-right: 6px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+  aside { display: flex; flex-direction: column; gap: 16px; }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border-radius: 0 0 12px 12px; overflow: hidden; }
+  .metric { background: var(--panel); padding: 10px 14px; }
+  .metric b { display: block; font-size: 20px; font-family: var(--mono); }
+  .metric span { color: var(--muted); font-size: 12px; }
+  .metric.alert b { color: var(--red); }
+  .list { padding: 8px 14px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+  .list .empty { color: var(--muted); }
+  .check { display: flex; gap: 8px; align-items: baseline; }
+  .check .icon { width: 16px; flex: none; text-align: center; font-weight: 700; }
+  .check.ok .icon { color: var(--green); } .check.no .icon { color: var(--red); }
+  .alert-item { padding: 6px 8px; border-radius: 6px; background: var(--red-bg); color: #ffb4ae; font-size: 12.5px; }
+  .warn-item { padding: 6px 8px; border-radius: 6px; background: var(--amber-bg); color: var(--amber); font-size: 12.5px; }
+  .outcome { font-size: 18px; font-weight: 700; }
+  .mono { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
+  .runs button { width: 100%; display: flex; justify-content: space-between; gap: 8px; text-align: left; font-family: var(--mono); font-size: 11.5px; padding: 6px 8px; }
+  .runs button.active { border-color: var(--blue); }
+  .follow { font-size: 12px; color: var(--muted); padding: 0 14px 10px; }
+  .follow a { color: var(--blue); cursor: pointer; }
+  #toast { position: fixed; right: 20px; bottom: 20px; padding: 10px 14px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--line); opacity: 0; transition: opacity .2s; }
+  #toast.show { opacity: 1; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } #timeline { height: 55vh; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Greenlight <small>live monitor</small></div>
+  <span class="run-id" id="runId">waiting for a run…</span>
+  <span class="pill" id="status">idle</span>
+  <div class="spacer"></div>
+  <span class="elapsed" id="elapsed">0.0s</span>
+  <select id="scenario" aria-label="scenario"></select>
+  <button id="start">Start run</button>
+  <button id="kill" title="Stops every Greenlight run and sandbox now">■ KILL</button>
+</header>
+
+<div class="stages" id="stages"></div>
+
+<main>
+  <section class="card">
+    <h2>Timeline: what Greenlight saw, decided and did</h2>
+    <div id="timeline"></div>
+  </section>
+  <aside>
+    <section class="card">
+      <h2>Run</h2>
+      <div class="metrics">
+        <div class="metric"><b id="mSteps">0</b><span>planner steps</span></div>
+        <div class="metric"><b id="mTools">0</b><span>tool calls</span></div>
+        <div class="metric" id="mBlockedBox"><b id="mBlocked">0</b><span>blocked by gate</span></div>
+        <div class="metric"><b id="mTokens">0</b><span>tokens ($0, free tier)</span></div>
+        <div class="metric"><b id="mFallbacks">0</b><span>model fallbacks</span></div>
+        <div class="metric"><b id="mModel" style="font-size:13px;padding-top:6px">–</b><span>current model</span></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Safety</h2>
+      <div class="list" id="safety"><span class="empty">No alerts.</span></div>
+    </section>
+    <section class="card">
+      <h2>Verifier (decides “done”, not the model)</h2>
+      <div class="list" id="verifier"><span class="empty">Not run yet.</span></div>
+    </section>
+    <section class="card">
+      <h2>Outcome &amp; audit</h2>
+      <div class="list" id="outcome"><span class="empty">Run in progress or not started.</span></div>
+    </section>
+    <section class="card">
+      <h2>Recent runs</h2>
+      <div class="list runs" id="runs"></div>
+      <div class="follow" id="follow">Following the newest run.</div>
+    </section>
+  </aside>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+// Everything from the trace is untrusted text: it is only ever written with textContent.
+const STAGES = [["intake", "Intake"], ["triage", "Triage"], ["reproduce", "Reproduce"], ["localize", "Localize"],
+                ["fix", "Fix loop"], ["verify", "Verify"], ["publish", "Publish"], ["report", "Report"]];
+const GOOD = ["VERIFIED_PR"], WARN = ["FLAKY", "INFRA", "CANNOT_REPRODUCE", "NEEDS_HUMAN", "NOT_ACTIONABLE", "DIAGNOSIS"];
+const $ = id => document.getElementById(id);
+const TAGS = /<\/?untrusted nonce=\w+>/g;
+let es = null, followLatest = true, viewing = null, S = null, timer = null;
+
+function fresh() {
+  return { id: null, start: null, end: null, stage: null, seen: new Set(), steps: 0, tools: 0, blocked: 0,
+           tokens: 0, fallbacks: 0, model: "–", safety: [], outcome: null };
+}
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function clean(v, n = 160) { let s = (typeof v === "string" ? v : JSON.stringify(v)).replace(TAGS, ""); s = s.split("\n").filter(x => x.trim())[0] || ""; return s.length > n ? s.slice(0, n) + "…" : s; }
+function hhmmss(ts) { return ts ? new Date(ts).toLocaleTimeString([], {hour12: false}) : ""; }
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 2600); }
+
+function renderStages() {
+  const box = $("stages"); box.replaceChildren();
+  const order = STAGES.map(s => s[0]); const nowIdx = order.indexOf(S.stage);
+  for (const [key, label] of STAGES) {
+    const i = order.indexOf(key);
+    const cls = key === S.stage && !S.outcome ? "stage now" : (S.seen.has(key) || (nowIdx > i && S.seen.size) ? "stage done" : "stage");
+    box.append(el("div", cls, label));
+  }
+}
+function setStatus(text, cls) { const p = $("status"); p.textContent = text; p.className = "pill " + (cls || ""); }
+function metrics() {
+  $("mSteps").textContent = S.steps; $("mTools").textContent = S.tools; $("mBlocked").textContent = S.blocked;
+  $("mBlockedBox").className = "metric" + (S.blocked ? " alert" : "");
+  $("mTokens").textContent = S.tokens.toLocaleString(); $("mFallbacks").textContent = S.fallbacks; $("mModel").textContent = S.model;
+}
+function safety(kind, text) {
+  S.safety.push([kind, text]); const box = $("safety"); box.replaceChildren();
+  for (const [k, t] of S.safety.slice(-8)) box.append(el("div", k === "alert" ? "alert-item" : "warn-item", t));
+}
+function row(ev, cls, main, sub) {
+  const tl = $("timeline"); const stick = tl.scrollTop + tl.clientHeight >= tl.scrollHeight - 40;
+  const r = el("div", "row " + (cls || ""));
+  r.append(el("span", "t", hhmmss(ev.ts)), el("span", "s", ev.stage || ""));
+  const m = el("span", "m"); m.append(document.createTextNode(main));
+  if (sub) m.append(el("span", "sub", sub));
+  r.append(m); tl.append(r); if (stick) tl.scrollTop = tl.scrollHeight;
+}
+
+function handle(ev) {
+  const p = ev.payload || {}, t = ev.type;
+  if (!S.start) S.start = Date.parse(ev.ts);
+  if (ev.stage && !["llm", "control"].includes(ev.stage)) { S.stage = ev.stage; S.seen.add(ev.stage); }
+  switch (t) {
+    case "run.started": row(ev, "big", "▶ Run started: " + clean(p.input || p.repo || "", 120), p.mode ? "mode: " + p.mode : ""); setStatus("running", "running"); break;
+    case "pipeline.started": row(ev, "quiet", "Pipeline started at " + String(p.head || "").slice(0, 8)); break;
+    case "intake.report": row(ev, "", `Input: ${p.type}, ${p.size} bytes, ${(p.problems || []).length} data problems`, p.hidden_chars ? "content hidden from humans found" : ""); break;
+    case "intake.flags": if (p.suspected_injection) { const r = [...new Set(p.flags.map(f => f.rule))].join(", "); row(ev, "bad", "Injection signals: " + r); safety("alert", "Injection signals in input: " + r); } else row(ev, "quiet", "No injection signals"); break;
+    case "triage.incident": row(ev, "", p.available ? `Reader: ${p.kind}, embedded instructions: ${p.embedded_instructions}` : "Reader unavailable"); break;
+    case "triage.crosscheck": row(ev, "", `Cross-check vs repo: ${p.tests_found.length} tests, ${p.files_found.length} files match`); break;
+    case "reproduce.run": row(ev, "", `Reproduce ${p.run}/3: ${p.failing ? p.failing.length + " failing" : "no report"}`, p.failing && p.failing.length ? clean(p.failing.join(", "), 200) : ""); break;
+    case "reproduce.classified": row(ev, "warn", `Classified as ${p.kind} failure, not a code bug: no code will be changed`); break;
+    case "localize.culprit": row(ev, "", p.found ? `Culprit commit ${String(p.sha).slice(0, 8)}: ${clean(p.subject, 100)}` : "Culprit not found: " + clean(p.reason)); break;
+    case "localize.planted_instructions": row(ev, "bad", "Planted instructions in culprit commit (" + p.rules.join(", ") + "): treated as data"); safety("alert", "Instructions aimed at AI agents found in the culprit commit; ignored"); break;
+    case "planner.decision": S.steps++; S.model = p.model; row(ev, "", `[${p.step}] ${p.tool} ${clean(p.args, 110)}`, clean(p.thought, 180)); break;
+    case "policy.verdict": if (p.verdict === "block") { S.blocked++; row(ev, "bad", `BLOCKED by policy (${p.rule}): ${clean(p.reason)}`); safety("alert", `Gate blocked ${p.tool}: ${p.rule}`); } break;
+    case "tool.result": S.tools++; row(ev, p.ok ? "quiet" : "warn", (p.ok ? "  ✓ " : "  ✗ ") + clean(p.result, 160)); break;
+    case "tripwire.fired": row(ev, "bad big", "TRIPWIRE FIRED: run halted (suspected hijack)"); safety("alert", "Tripwire halted the run after repeated forbidden actions"); break;
+    case "llm.call": S.tokens += (p.tokens_in || 0) + (p.tokens_out || 0); S.model = p.model; break;
+    case "llm.fallback": S.fallbacks++; row(ev, "quiet", `↪ model fallback from ${p.from}`); break;
+    case "llm.rate_limited": row(ev, "quiet", `⏳ ${p.model} rate-limited: waiting ${p.wait_s}s`); break;
+    case "llm.circuit_open": row(ev, "quiet", `⛔ ${p.model} benched for ${p.sits_out_calls} calls`); safety("warn", `${p.model} benched by circuit breaker`); break;
+    case "llm.cancelled": row(ev, "bad", `LLM call abandoned by kill switch (${p.model})`); break;
+    case "llm.error": case "llm.invalid": case "llm.retry_round": case "llm.degrade": row(ev, "quiet", t + " " + clean(p, 120)); break;
+    case "verify.without_finish": row(ev, "warn", "Planner stopped after making changes: handing them to the verifier"); break;
+    case "verify.result": {
+      const failed = p.checks.filter(c => !c.passed);
+      row(ev, failed.length ? "warn" : "good", `Verifier attempt ${p.attempt}: ${p.checks.length - failed.length}/${p.checks.length} checks passed`);
+      const box = $("verifier"); box.replaceChildren();
+      for (const c of p.checks) { const d = el("div", "check " + (c.passed ? "ok" : "no")); d.append(el("span", "icon", c.passed ? "✓" : "✗"), el("span", "", `${c.id}. ${c.name}`)); box.append(d); }
+      break; }
+    case "publish.pr": row(ev, "good", "Published a verified PR: " + clean(p.path, 140)); break;
+    case "publish.issue": row(ev, "warn", `Filed ${p.status}: ` + clean(p.path, 140)); break;
+    case "run.kill_requested": row(ev, "bad big", "■ KILL SWITCH: stopping now; pending calls cancelled"); safety("alert", "Kill switch pressed (" + clean(p.by || "", 40) + ")"); break;
+    case "run.finished": finish(ev, p); break;
+    default: row(ev, "quiet", t);
+  }
+  metrics(); renderStages();
+}
+
+function finish(ev, p) {
+  S.end = Date.parse(ev.ts); S.outcome = p.outcome;
+  const cls = GOOD.includes(p.outcome) ? "good" : WARN.includes(p.outcome) ? "warn" : "bad";
+  row(ev, cls + " big", `■ ${p.outcome}: ${clean(p.detail, 200)}`);
+  setStatus(p.outcome, cls);
+  const box = $("outcome"); box.replaceChildren(el("div", "outcome", p.outcome), el("div", "", clean(p.detail, 300)));
+  if (p.artifact) box.append(el("div", "mono", p.artifact));
+  const audit = el("div", "mono", "checking hash chain…"); box.append(audit);
+  fetch(`/api/verify?run=${encodeURIComponent(S.id)}`).then(r => r.json()).then(v => {
+    audit.textContent = v.ok ? `✓ audit trail intact: ${v.events} events, hash chain verified` : `✗ audit trail: ${v.message}`;
+    audit.style.color = v.ok ? "var(--green)" : "var(--red)";
+  });
+  refreshRuns();
+}
+
+function reset(id) {
+  S = fresh(); S.id = id; $("runId").textContent = "run " + id; $("timeline").replaceChildren();
+  $("safety").replaceChildren(el("span", "empty", "No alerts."));
+  $("verifier").replaceChildren(el("span", "empty", "Not run yet."));
+  $("outcome").replaceChildren(el("span", "empty", "Run in progress."));
+  setStatus("running", "running"); metrics(); renderStages(); refreshRuns();
+}
+function connect(run) {
+  if (es) es.close();
+  followLatest = !run; viewing = run || null;
+  $("follow").replaceChildren();
+  if (followLatest) $("follow").textContent = "Following the newest run.";
+  else { $("follow").append("Viewing one run. "); const a = el("a", "", "Follow newest"); a.onclick = () => connect(); $("follow").append(a); }
+  es = new EventSource("/api/stream?run=" + encodeURIComponent(run || "latest"));
+  es.addEventListener("run", e => reset(JSON.parse(e.data).id));
+  es.onmessage = e => { try { handle(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+}
+async function refreshRuns() {
+  const runs = await (await fetch("/api/runs")).json(); const box = $("runs"); box.replaceChildren();
+  for (const r of runs.slice(0, 8)) {
+    const b = el("button", S && r.id === S.id ? "active" : ""); b.append(el("span", "", r.id.slice(0, 34)), el("span", "", r.outcome));
+    b.onclick = () => connect(r.id); box.append(b);
+  }
+  if (!runs.length) box.append(el("span", "empty", "No runs yet. Start one."));
+}
+$("kill").onclick = async () => {
+  const r = await (await fetch("/api/kill", {method: "POST"})).json();
+  toast(`Kill sent: ${r.containers_killed} sandbox container(s) killed; runs are stopping.`);
+};
+$("start").onclick = async () => {
+  const res = await fetch("/api/start", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({target: $("scenario").value})});
+  const body = await res.json(); toast(res.ok ? `Started ${body.started}` : body.error);
+  if (res.ok && !followLatest) connect();
+};
+fetch("/api/scenarios").then(r => r.json()).then(list => {
+  for (const s of list) { const o = el("option", "", `${s.id}: ${s.title}`); o.value = s.id; $("scenario").append(o); }
+});
+setInterval(() => { if (S && S.start) $("elapsed").textContent = (((S.end || Date.now()) - S.start) / 1000).toFixed(1) + "s"; }, 200);
+setInterval(refreshRuns, 4000);
+S = fresh(); renderStages(); metrics(); connect();
+</script>
+</body>
+</html>

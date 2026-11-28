@@ -66,6 +66,7 @@ class DockerSandbox:
             user=f"{os.getuid()}:{os.getgid()}", environment={"PYTHONDONTWRITEBYTECODE": "1", "HOME": "/tmp"},
             mem_limit=self.memory, nano_cpus=int(self.cpus * 1e9), pids_limit=256,
             cap_drop=["ALL"], security_opt=["no-new-privileges"],
+            labels={"greenlight.sandbox": "1"},
         )
         self._current = container
         timed_out, code = False, None

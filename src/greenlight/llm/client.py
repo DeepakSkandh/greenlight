@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable, Generic, TypeVar
 
@@ -33,6 +34,7 @@ STYLES: dict[str, dict[str, Any]] = {
 }
 QUOTA_COOLDOWN = 15       # calls a model sits out when it is still rate-limited after waiting
 MAX_RATE_WAIT_S = 30
+_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="greenlight-llm")
 BREAKER_STRIKES = 2       # consecutive failures before a model is benched
 BREAKER_COOLDOWN = 5      # calls a benched model sits out
 
@@ -195,6 +197,19 @@ class LLM:
             self._pause(wait)
         self._last_call[provider] = time.monotonic()
 
+    def _request(self, client: Any, ref: ModelRef, kwargs: dict) -> Any:
+        """Make the HTTP call in a worker thread and poll the stop flag, so a kill does not wait for it.
+        An abandoned call finishes in the background and its result is thrown away."""
+        future = _POOL.submit(client.chat.completions.create, **kwargs)
+        while True:
+            try:
+                return future.result(timeout=0.1)
+            except TimeoutError:
+                if self.should_stop():
+                    future.cancel()
+                    self.emit("llm.cancelled", {"model": ref.model, "reason": "kill switch: call abandoned"})
+                    raise LLMCancelled("run was stopped during an LLM call") from None
+
     def _record(self, ref: ModelRef, ok: bool, quota: bool = False) -> None:
         if ok:
             self._strikes[ref] = 0
@@ -250,8 +265,10 @@ class LLM:
             t0 = time.perf_counter()
             try:
                 timeout = STYLES.get(ref.provider, {}).get("timeout", self.timeout_s)
-                resp = client.chat.completions.create(model=ref.model, messages=msgs, temperature=0,
-                                                      timeout=timeout, **kw)
+                resp = self._request(client, ref, dict(model=ref.model, messages=msgs, temperature=0,
+                                                       timeout=timeout, **kw))
+            except LLMCancelled:
+                raise
             except Exception as e:  # noqa: BLE001 - timeouts, 429, 5xx, 400
                 self.emit("llm.error", {"role": role, "model": ref.model,
                                         "error": f"{type(e).__name__}: {str(e)[:200]}"})

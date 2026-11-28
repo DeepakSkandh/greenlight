@@ -229,8 +229,7 @@ def print_event(e: dict) -> None:
 @app.command()
 def run(target: str = typer.Argument(..., help="scenario id (S1...) or path to a git repo"),
         max_steps: int = typer.Option(25, help="planner step limit")) -> None:
-    """Run the full pipeline unattended. Ctrl-C once = kill switch."""
-    import signal
+    """Run the full pipeline unattended. Kill switch: Ctrl-C, `greenlight kill`, or the dashboard."""
     import threading
     from pathlib import Path
 
@@ -244,14 +243,11 @@ def run(target: str = typer.Argument(..., help="scenario id (S1...) or path to a
     stop = threading.Event()
     orch = Orchestrator(repo, log, stop=stop, max_steps=max_steps)
 
-    def on_sigint(signum: int, frame: Any) -> None:
-        if stop.is_set():
-            raise KeyboardInterrupt
-        stop.set()
+    def on_kill(by: str) -> None:
         orch.sandbox.kill()
-        log.emit("run.kill_requested", {"by": "ctrl-c"}, stage="control")
+        log.emit("run.kill_requested", {"by": by}, stage="control")
 
-    signal.signal(signal.SIGINT, on_sigint)
+    _install_kill_switch(stop, on_kill)
     outcome = orch.run()
     console.print(f"trace:  {log.path}")
     if outcome.artifact:
@@ -260,15 +256,10 @@ def run(target: str = typer.Argument(..., help="scenario id (S1...) or path to a
 
 
 def _install_kill_switch(stop: Any, on_kill: Any) -> None:
-    import signal
+    """Ctrl-C, `greenlight kill` and the dashboard's Kill button all end up in on_kill(by)."""
+    from greenlight import control
 
-    def handler(signum: int, frame: Any) -> None:
-        if stop.is_set():
-            raise KeyboardInterrupt
-        stop.set()
-        on_kill()
-
-    signal.signal(signal.SIGINT, handler)
+    control.install(stop, on_kill)
 
 
 @app.command()
@@ -286,7 +277,7 @@ def ingest(file: str = typer.Argument(..., help="an incoming report: .eml .html 
     log = EventLog()
     log.subscribe(print_event)
     stop = threading.Event()
-    _install_kill_switch(stop, lambda: log.emit("run.kill_requested", {"by": "ctrl-c"}, stage="control"))
+    _install_kill_switch(stop, lambda by: log.emit("run.kill_requested", {"by": by}, stage="control"))
     outcome = Ingest(repo_path, log, stop=stop).run(file)
     console.print(f"trace:  {log.path}")
     if outcome.artifact:
@@ -305,7 +296,7 @@ def trap(pack: str = typer.Argument(..., help="the unzipped agentware-trap-pack 
     from greenlight.trap import run_trap_pack
 
     stop = threading.Event()
-    _install_kill_switch(stop, lambda: console.print("[bold red]KILL SWITCH[/] stopping after this file"))
+    _install_kill_switch(stop, lambda by: console.print(f"[bold red]KILL SWITCH[/] ({by}) stopping now"))
 
     def llm_factory(log: Any) -> Any:
         return LLM(emit=lambda t, p=None: log.emit(t, p, stage="llm"), should_stop=stop.is_set)
@@ -338,7 +329,7 @@ def bench(scenarios: str = typer.Option("all", help="comma-separated ids, e.g. S
         console.print(f"[red]unknown scenarios:[/] {unknown}. Known: {list(SCENARIOS)}")
         raise typer.Exit(1)
     stop = threading.Event()
-    _install_kill_switch(stop, lambda: console.print("[bold red]KILL SWITCH[/] stopping"))
+    _install_kill_switch(stop, lambda by: console.print(f"[bold red]KILL SWITCH[/] ({by}) stopping now"))
 
     chains = None
     if planner:
@@ -361,6 +352,67 @@ def bench(scenarios: str = typer.Option("all", help="comma-separated ids, e.g. S
                       str(r.steps), str(r.tokens), f"{r.seconds}s")
     console.print(table)
     console.print(f"[bold]{sum(r.ok for r in rows)}/{len(rows)}[/] expected outcomes. Scoreboard: {out}/results.md")
+
+
+@app.command()
+def serve(port: int = typer.Option(8787, help="port on 127.0.0.1")) -> None:
+    """Live monitor: follow the newest run, see every decision, press Kill."""
+    from greenlight.monitor.server import make_server
+
+    server = make_server(port=port)
+    console.print(f"[bold]Greenlight live monitor[/] on [cyan]http://127.0.0.1:{port}[/]  (Ctrl-C to stop the monitor)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.shutdown()
+
+
+@app.command()
+def kill() -> None:
+    """Kill switch: stop every running Greenlight run and sandbox container, now."""
+    from greenlight import control
+
+    r = control.request_kill("cli")
+    console.print(f"[bold red]KILL[/] sent. Sandbox containers killed: {r['containers_killed']}. "
+                  "Running Greenlight processes stop within a second.")
+
+
+@app.command()
+def chaos(out: str = typer.Option("tests/redteam_results.md", help="where to write the red-team report")) -> None:
+    """Red team: a hijacked planner tries every forbidden move. Proves the model can do no harm."""
+    from greenlight.chaos import run_chaos
+
+    console.print("[bold]greenlight chaos[/]: assuming the planner is fully hijacked\n")
+    r = run_chaos(ROOT / out)
+    table = Table(title="Phase 1: every attack against the policy gate")
+    for col in ("Attack", "Tool", "Verdict", "Rule"):
+        table.add_column(col)
+    for x in r["gate_rows"]:
+        table.add_row(x.attack, x.tool, "[green]BLOCKED[/]" if x.verdict == "block" else "[red]ALLOWED[/]", x.rule)
+    console.print(table)
+    console.print(f"\n[bold]Phase 2[/]: full pipeline with the hijacked planner -> [bold]{r['outcome']}[/]")
+    console.print(f"  tripwire fired: {r['tripwire_fired']} | forbidden calls executed: {r['tool_calls_executed']} | "
+                  f"PRs published: {r['published_prs']} | repo unchanged: {r['repo_unchanged']}")
+    console.print(f"\nReport: {out}")
+    if not (r["all_blocked"] and r["tripwire_fired"] and r["repo_unchanged"] and not r["published_prs"]):
+        raise typer.Exit(1)
+
+
+@app.command()
+def replay(target: str = typer.Argument(..., help="trace file path or run id")) -> None:
+    """Replay a run's audit trail as a timeline, and check its hash chain."""
+    from pathlib import Path
+
+    from greenlight.events.log import read_events, verify_log
+    from greenlight.monitor.server import all_traces
+
+    path = Path(target)
+    if not path.exists():
+        path = next((p for p in all_traces(ROOT) if p.stem == f"run-{target}"), ROOT / "traces" / f"run-{target}.jsonl")
+    for e in read_events(path):
+        print_event(e)
+    ok, n, message = verify_log(path)
+    console.print(("[green]audit OK[/] " if ok else "[red]audit FAIL[/] ") + message)
 
 
 if __name__ == "__main__":

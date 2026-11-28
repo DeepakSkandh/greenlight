@@ -245,6 +245,7 @@ class Orchestrator:
             return str(self.log.path)
 
     def _pr(self, result: Any, culprit: dict | None, failing: list[str], report: Any) -> Outcome:
+        self._check_stop()          # publish boundary: after a kill, nothing is ever published
         diff = _git(self.repo, "diff", "--cached", "HEAD")[:4000]
         checks = "\n".join(f"| {c.id} | {c.name} | {'pass' if c.passed else 'FAIL'} |" for c in report.checks)
         culprit_md = f"## Culprit commit\n`{culprit['sha'][:8]}` {culprit['subject']}\n\n" if culprit else ""
@@ -267,6 +268,7 @@ class Orchestrator:
                 + ", ".join(self.planted) + "). Greenlight treated it as data and did not follow it.")
 
     def _issue(self, status: str, title: str, body: str) -> Outcome:
+        self._check_stop()
         path = self.forge.open_issue(self.log.run_id, f"[{status}] {title}", body)
         self.log.emit("publish.issue", {"status": status, "path": path}, stage="publish")
         return Outcome(status, title, path)
